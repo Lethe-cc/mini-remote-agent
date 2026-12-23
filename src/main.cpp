@@ -18,10 +18,25 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include "resource.h"
 #endif
 
 namespace {
 #ifdef _WIN32
+void set_window_icon(GLFWwindow* window) {
+    constexpr int size = 64;
+    HMODULE module = GetModuleHandle(nullptr);
+    HRSRC resource = FindResource(module, MAKEINTRESOURCE(IDR_WINDOW_ICON), RT_RCDATA);
+    HGLOBAL data = resource ? LoadResource(module, resource) : nullptr;
+    auto* pixels = data ? static_cast<unsigned char*>(LockResource(data)) : nullptr;
+    if (!pixels || SizeofResource(module, resource) != size * size * 4) {
+        std::cerr << "Failed to load embedded window icon\n";
+        return;
+    }
+    GLFWimage image{size, size, pixels};
+    glfwSetWindowIcon(window, 1, &image);
+}
+
 template<class Function>
 Function user32_function(const char* name) {
     const FARPROC address = GetProcAddress(GetModuleHandleW(L"user32.dll"), name);
@@ -100,6 +115,9 @@ static int run_application(int argc, char** argv) {
 #endif
     GLFWwindow* window = glfwCreateWindow(1180, 780, "Mini Remote Client", nullptr, nullptr);
     if (!window) { glfwTerminate(); return 1; }
+#ifdef _WIN32
+    set_window_icon(window);
+#endif
     glfwSetWindowSizeLimits(window, 640, 480, GLFW_DONT_CARE, GLFW_DONT_CARE);
     glfwMakeContextCurrent(window);
     glfwSwapInterval(1);

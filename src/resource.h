@@ -1,0 +1,2 @@
+#define IDI_APP_ICON 1
+#define IDR_WINDOW_ICON 101
