@@ -1,16 +1,32 @@
 #include "app.hpp"
 #include <imgui_internal.h>
 #include <GLFW/glfw3.h>
+#include <cmath>
 #if __has_include(<backends/imgui_impl_opengl3.h>)
 #include <backends/imgui_impl_opengl3.h>
 #else
 #include <imgui_impl_opengl3.h>
 #endif
+#include <cstdlib>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
 #include <random>
 #include <stdexcept>
+
+namespace {
+#ifdef _WIN32
+constexpr const char* config_directory_environment = "APPDATA";
+constexpr const char* user_home_environment = "USERPROFILE";
+int set_environment_variable(const char* name, const char* value) { return _putenv_s(name, value); }
+int unset_environment_variable(const char* name) { return _putenv_s(name, ""); }
+#else
+constexpr const char* config_directory_environment = "XDG_CONFIG_HOME";
+constexpr const char* user_home_environment = "HOME";
+int set_environment_variable(const char* name, const char* value) { return setenv(name, value, 1); }
+int unset_environment_variable(const char* name) { return unsetenv(name); }
+#endif
+}
 
 void test_local_directory() {
     struct Fixture {
@@ -52,21 +68,68 @@ void test_local_directory() {
     directory.request(fixture.path);
 }
 
+void test_appearance_settings_round_trip() {
+    struct Fixture {
+        std::filesystem::path dir = std::filesystem::temp_directory_path() /
+            ("mrc-appearance-" + std::to_string(std::random_device{}()));
+        ~Fixture() { std::error_code ignored; std::filesystem::remove_all(dir, ignored); }
+    } fixture;
+    const mrc::AppearanceSettings expected{"C:/Fonts/Cascadia Code.ttf", 1.35f};
+    mrc::save_appearance_settings(fixture.dir, expected);
+    auto loaded = mrc::load_appearance_settings(fixture.dir);
+    if (loaded.terminal_font_path != expected.terminal_font_path ||
+        std::abs(loaded.ui_scale - expected.ui_scale) > 0.001f)
+        throw std::runtime_error("Appearance settings did not round-trip");
+    {
+        std::ofstream file(fixture.dir / "appearance.txt");
+        file << std::quoted(std::string("font.ttf")) << '\n' << 9.f << '\n';
+    }
+    loaded = mrc::load_appearance_settings(fixture.dir);
+    if (loaded.terminal_font_path != "font.ttf" || loaded.ui_scale != 2.f)
+        throw std::runtime_error("Out-of-range appearance scale was not clamped");
+    std::cout << "Appearance settings persist the selected font and UI scale\n";
+}
+
+void test_app_applies_saved_ui_scale(ImFont* font) {
+    const auto config_dir = mrc::config_directory();
+    mrc::save_appearance_settings(config_dir, {"", 1.4f});
+    {
+        mrc::App app(font);
+        if (std::abs(ImGui::GetStyle().FontScaleMain - 1.4f) > 0.001f)
+            throw std::runtime_error("App did not apply the saved UI scale");
+    }
+    mrc::save_appearance_settings(config_dir, {"", 1.f});
+    {
+        mrc::App app(font);
+        if (std::abs(ImGui::GetStyle().FontScaleMain - 1.f) > 0.001f)
+            throw std::runtime_error("App did not restore the default UI scale");
+    }
+    std::cout << "App applies and restores the saved UI scale\n";
+}
+
 void test_identity_cleared_on_disconnect(ImFont* font) {
     struct Fixture {
         std::filesystem::path dir = std::filesystem::temp_directory_path() / ("mrc-profile-" + std::to_string(std::random_device{}()));
-        std::string previous{[] { const char* value = std::getenv("XDG_CONFIG_HOME"); return value ? std::string(value) : std::string(); }()};
+        std::string previous{[] { const char* value = std::getenv(config_directory_environment); return value ? std::string(value) : std::string(); }()};
+        std::string previous_home{[] { const char* value = std::getenv(user_home_environment); return value ? std::string(value) : std::string(); }()};
         Fixture() {
             std::filesystem::create_directories(dir / "mini-remote-client");
+            std::filesystem::create_directories(dir / ".ssh");
+            { std::ofstream key(dir / ".ssh" / "id_ed25519"); key << "test"; }
             std::ofstream file(dir / "mini-remote-client" / "connection.txt");
             file << std::quoted(std::string("127.0.0.1")) << '\n' << 1 << '\n'
                  << std::quoted(std::string("tester")) << '\n' << 0 << '\n'
                  << std::quoted(std::string()) << '\n';
-            setenv("XDG_CONFIG_HOME", dir.c_str(), 1);
+            if (set_environment_variable(config_directory_environment, dir.string().c_str()) != 0)
+                throw std::runtime_error("Could not set temporary configuration directory");
+            if (set_environment_variable(user_home_environment, dir.string().c_str()) != 0)
+                throw std::runtime_error("Could not set temporary user home directory");
         }
         ~Fixture() {
-            if (previous.empty()) unsetenv("XDG_CONFIG_HOME");
-            else setenv("XDG_CONFIG_HOME", previous.c_str(), 1);
+            if (previous.empty()) unset_environment_variable(config_directory_environment);
+            else set_environment_variable(config_directory_environment, previous.c_str());
+            if (previous_home.empty()) unset_environment_variable(user_home_environment);
+            else set_environment_variable(user_home_environment, previous_home.c_str());
             std::error_code ignored; std::filesystem::remove_all(dir, ignored);
         }
     } fixture;
@@ -85,6 +148,22 @@ void test_identity_cleared_on_disconnect(ImFont* font) {
     if (!app.host().empty() || !app.username().empty())
         throw std::runtime_error("Disconnect kept the previous host or username");
     if (app.connected()) throw std::runtime_error("Failed connection reported as connected");
+    {
+        const auto expected_path = (fixture.dir / ".ssh" / "id_ed25519").u8string();
+        const std::string expected_key(reinterpret_cast<const char*>(expected_path.data()), expected_path.size());
+        std::ifstream profile(fixture.dir / "mini-remote-client" / "connection.txt");
+        std::string host, username, key;
+        int port = 0, mode = 0;
+        if (!(profile >> std::quoted(host) >> port >> std::quoted(username) >> mode >> std::quoted(key)))
+            throw std::runtime_error("Saved connection profile could not be read");
+        if (key != expected_key) throw std::runtime_error("Default private key path was not selected");
+        std::ifstream history(fixture.dir / "mini-remote-client" / "saved_connections.txt");
+        if (!(history >> std::quoted(host) >> port >> std::quoted(username) >> mode >> std::quoted(key)))
+            throw std::runtime_error("Saved server list could not be read");
+        if (host != "127.0.0.1" || port != 1 || username != "tester" || mode != 0 ||
+            key != expected_key)
+            throw std::runtime_error("Saved server profile did not preserve connection settings");
+    }
     app.disconnect();
     frame();
     // The screen of the session that just ended is gone, not merely scrolled away.
@@ -179,7 +258,8 @@ void test_icon_font_merge() {
     ImGui::SetCurrentContext(context);
     auto& io = ImGui::GetIO();
     io.IniFilename = nullptr;
-    setenv("MRC_ICON_FONT", icon.string().c_str(), 1);
+    if (set_environment_variable("MRC_ICON_FONT", icon.string().c_str()) != 0)
+        throw std::runtime_error("Could not set icon font environment variable");
     ImFont* font = mrc::load_terminal_font();
     io.Fonts->Build();
     bool branch = false, latin = false;
@@ -189,7 +269,7 @@ void test_icon_font_merge() {
             latin = baked->FindGlyphNoFallback((ImWchar)'M') != nullptr;
         }
     }
-    unsetenv("MRC_ICON_FONT");
+    unset_environment_variable("MRC_ICON_FONT");
     ImGui::DestroyContext(context);
     ImGui::SetCurrentContext(previous);
     if (!branch)
@@ -200,6 +280,25 @@ void test_icon_font_merge() {
 }
 
 int main(int argc, char** argv) {
+    struct ConfigFixture {
+        std::filesystem::path dir = std::filesystem::temp_directory_path() /
+            ("mrc-app-config-" + std::to_string(std::random_device{}()));
+        std::string previous{[] {
+            const char* value = std::getenv(config_directory_environment);
+            return value ? std::string(value) : std::string();
+        }()};
+        ConfigFixture() {
+            std::filesystem::create_directories(dir);
+            if (set_environment_variable(config_directory_environment, dir.string().c_str()) != 0)
+                throw std::runtime_error("Could not set temporary configuration directory");
+        }
+        ~ConfigFixture() {
+            if (previous.empty()) unset_environment_variable(config_directory_environment);
+            else set_environment_variable(config_directory_environment, previous.c_str());
+            std::error_code ignored;
+            std::filesystem::remove_all(dir, ignored);
+        }
+    } config_fixture;
     ImGui::CreateContext();
     auto& io = ImGui::GetIO();
     io.IniFilename = nullptr;
@@ -210,9 +309,11 @@ int main(int argc, char** argv) {
     int result = 0;
     try {
         test_local_directory();
+        test_appearance_settings_round_trip();
         test_terminal_font_covers_cjk();
         test_terminal_font_ranges_cover_prompt_icons();
         test_icon_font_merge();
+        test_app_applies_saved_ui_scale(font);
         mrc::App app(font);
         auto frame = [&] { ImGui::NewFrame(); app.draw(); ImGui::Render(); };
         frame();

@@ -12,6 +12,10 @@
 
 namespace mrc {
 namespace {
+constexpr float minimum_ui_scale = 0.75f;
+constexpr float maximum_ui_scale = 2.f;
+float applied_ui_scale = 1.f;
+
 template<size_t Size> void set(std::array<char, Size>& target, const std::string& value) {
     const size_t count = std::min(value.size(), Size - 1);
     std::memcpy(target.data(), value.data(), count);
@@ -91,25 +95,87 @@ std::filesystem::path icon_font_candidate() {
     }
     return {};
 }
+std::filesystem::path default_private_key_path() {
+#ifdef _WIN32
+    const char* home = std::getenv("USERPROFILE");
+    if (!home || !*home) home = std::getenv("HOME");
+#else
+    const char* home = std::getenv("HOME");
+#endif
+    if (!home || !*home) return {};
+    const auto ssh_directory = std::filesystem::path(home) / ".ssh";
+    for (const char* name : {"id_ed25519", "id_ecdsa", "id_rsa"}) {
+        const auto candidate = ssh_directory / name;
+        std::error_code ignored;
+        if (std::filesystem::is_regular_file(candidate, ignored)) return candidate;
+    }
+    return {};
 }
 
-ImFont* load_terminal_font() {
+std::vector<std::pair<std::string, std::filesystem::path>> terminal_font_options() {
+    std::vector<std::pair<std::string, std::filesystem::path>> options;
+#ifdef _WIN32
+    const char* windows = std::getenv("WINDIR");
+    const auto directory = std::filesystem::path(windows && *windows ? windows : "C:/Windows") / "Fonts";
+    const std::pair<const char*, const char*> candidates[] = {
+        {"Consolas", "consola.ttf"},
+        {"Cascadia Mono", "CascadiaMono.ttf"},
+        {"Cascadia Code", "CascadiaCode.ttf"},
+        {"Courier New", "cour.ttf"},
+        {"Lucida Console", "lucon.ttf"}
+    };
+#elif defined(__APPLE__)
+    const std::pair<const char*, const char*> candidates[] = {
+        {"Menlo", "/System/Library/Fonts/Menlo.ttc"},
+        {"Monaco", "/System/Library/Fonts/Monaco.ttf"}
+    };
+    const auto directory = std::filesystem::path{};
+#else
+    const std::pair<const char*, const char*> candidates[] = {
+        {"DejaVu Sans Mono", "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf"},
+        {"Liberation Mono", "/usr/share/fonts/truetype/liberation2/LiberationMono-Regular.ttf"}
+    };
+    const auto directory = std::filesystem::path{};
+#endif
+    for (const auto& [name, file] : candidates) {
+        const auto path = directory.empty() ? std::filesystem::path(file) : directory / file;
+        std::error_code ignored;
+        if (std::filesystem::is_regular_file(path, ignored))
+            options.emplace_back(name, path);
+    }
+    return options;
+}
+}
+
+AppearanceSettings load_appearance_settings(const std::filesystem::path& config_dir) {
+    AppearanceSettings settings;
+    std::ifstream stream(config_dir / "appearance.txt");
+    float scale = 1.f;
+    if (stream >> std::quoted(settings.terminal_font_path) >> scale && std::isfinite(scale))
+        settings.ui_scale = std::clamp(scale, minimum_ui_scale, maximum_ui_scale);
+    return settings;
+}
+
+void save_appearance_settings(const std::filesystem::path& config_dir, const AppearanceSettings& settings) {
+    std::filesystem::create_directories(config_dir);
+    std::ofstream stream(config_dir / "appearance.txt");
+    if (!stream) throw std::runtime_error("Cannot save appearance settings");
+    stream << std::quoted(settings.terminal_font_path) << '\n'
+           << std::clamp(settings.ui_scale, minimum_ui_scale, maximum_ui_scale) << '\n';
+    if (!stream) throw std::runtime_error("Cannot save appearance settings");
+}
+
+namespace {
+ImFont* load_terminal_font_impl(const std::vector<std::string>& primary_candidates, bool strict) {
     auto& io = ImGui::GetIO();
     const ImWchar* const ranges = terminal_glyph_ranges(io.Fonts);
-    const char* const monospace[] = {
-        std::getenv("MRC_FONT"),
-        "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
-        "/usr/share/fonts/truetype/liberation2/LiberationMono-Regular.ttf",
-        "/System/Library/Fonts/Menlo.ttc",
-        "/System/Library/Fonts/Supplemental/Menlo.ttc",
-        "C:/Windows/Fonts/consola.ttf"
-    };
     ImFont* font = nullptr;
-    for (const char* candidate : monospace) {
-        if (!candidate || !std::filesystem::exists(candidate)) continue;
-        font = io.Fonts->AddFontFromFileTTF(candidate, 17.f, nullptr, ranges);
+    for (const auto& candidate : primary_candidates) {
+        if (candidate.empty() || !std::filesystem::is_regular_file(utf8_path(candidate))) continue;
+        font = io.Fonts->AddFontFromFileTTF(candidate.c_str(), 17.f, nullptr, ranges);
         if (font) break;
     }
+    if (strict && !font) return nullptr;
     if (!font) return io.Fonts->AddFontDefault();
     ImFontConfig merge;
     merge.MergeMode = true;   // merged faces only fill glyphs the primary lacks
@@ -147,6 +213,43 @@ ImFont* load_terminal_font() {
         if (std::filesystem::exists(candidate))
             io.Fonts->AddFontFromFileTTF(candidate, 17.f, &merge, ranges);
     return font;
+}
+}
+
+ImFont* load_terminal_font() {
+    std::vector<std::string> candidates;
+    if (const char* override = std::getenv("MRC_FONT"); override && *override)
+        candidates.emplace_back(override);
+    else {
+        const auto settings = load_appearance_settings(config_directory());
+        if (!settings.terminal_font_path.empty())
+            candidates.push_back(settings.terminal_font_path);
+    }
+    candidates.insert(candidates.end(), {
+        "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
+        "/usr/share/fonts/truetype/liberation2/LiberationMono-Regular.ttf",
+        "/System/Library/Fonts/Menlo.ttc",
+        "/System/Library/Fonts/Supplemental/Menlo.ttc",
+        "C:/Windows/Fonts/consola.ttf"
+    });
+    return load_terminal_font_impl(candidates, false);
+}
+
+ImFont* load_terminal_font(const std::string& font_path) {
+    if (font_path.empty()) {
+        std::vector<std::string> candidates;
+        if (const char* override = std::getenv("MRC_FONT"); override && *override)
+            candidates.emplace_back(override);
+        candidates.insert(candidates.end(), {
+            "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
+            "/usr/share/fonts/truetype/liberation2/LiberationMono-Regular.ttf",
+            "/System/Library/Fonts/Menlo.ttc",
+            "/System/Library/Fonts/Supplemental/Menlo.ttc",
+            "C:/Windows/Fonts/consola.ttf"
+        });
+        return load_terminal_font_impl(candidates, false);
+    }
+    return load_terminal_font_impl({font_path}, true);
 }
 
 const ImWchar* terminal_glyph_ranges(ImFontAtlas* atlas) {
@@ -225,10 +328,23 @@ void LocalDirectory::worker(std::stop_token stop) {
 }
 
 App::App(ImFont* terminal_font) : terminal_font_(terminal_font), config_dir_(config_directory()) {
+    const auto appearance = load_appearance_settings(config_dir_);
+    terminal_font_path_ = appearance.terminal_font_path;
+    if (const char* override = std::getenv("MRC_FONT"); override && *override)
+        terminal_font_path_ = override;
+    set(font_path_input_, terminal_font_path_);
+    ui_scale_ = appearance.ui_scale;
+    ui_scale_percent_ = static_cast<int>(std::lround(ui_scale_ * 100.f));
+    apply_ui_scale();
     local_path_ = std::filesystem::current_path();
     set(local_input_, path_text(local_path_));
     set(remote_input_, ".");
     load_profile();
+    load_saved_connections();
+    if (!key_[0]) {
+        const auto key = default_private_key_path();
+        if (!key.empty()) set(key_, path_text(key));
+    }
     refresh_local();
 }
 void App::load_profile() {
@@ -240,6 +356,61 @@ void App::load_profile() {
         port_ = std::clamp(port, 1, 65535); authentication_ = mode == 1 ? 1 : 0;
     }
 }
+void App::load_saved_connections() {
+    const auto path = config_dir_ / "saved_connections.txt";
+    std::ifstream stream(path);
+    if (!stream) {
+        std::error_code error;
+        if (std::filesystem::exists(path, error) || error)
+            error_ = "Cannot read saved server list";
+        return;
+    }
+    std::string line;
+    while (std::getline(stream, line)) {
+        if (line.empty()) continue;
+        std::istringstream record(line);
+        SavedConnection connection;
+        if (!(record >> std::quoted(connection.host) >> connection.port >>
+              std::quoted(connection.username) >> connection.authentication >>
+              std::quoted(connection.key_path))) {
+            error_ = "Saved server list is invalid";
+            break;
+        }
+        record >> std::ws;
+        if (!record.eof() || connection.host.empty() || connection.username.empty() ||
+            connection.port < 1 || connection.port > 65535 ||
+            (connection.authentication != 0 && connection.authentication != 1)) {
+            error_ = "Saved server list contains an invalid entry";
+            break;
+        }
+        saved_connections_.push_back(std::move(connection));
+    }
+    if (stream.bad()) error_ = "Could not read saved server list";
+}
+void App::save_saved_connections() {
+    std::filesystem::create_directories(config_dir_);
+    std::ofstream stream(config_dir_ / "saved_connections.txt");
+    if (!stream) throw std::runtime_error("Cannot save saved server list");
+    for (const auto& connection : saved_connections_) {
+        stream << std::quoted(connection.host) << ' ' << connection.port << ' '
+               << std::quoted(connection.username) << ' ' << connection.authentication << ' '
+               << std::quoted(connection.key_path) << '\n';
+    }
+    if (!stream) throw std::runtime_error("Cannot save saved server list");
+}
+void App::remember_connection() {
+    SavedConnection connection{
+        host_.data(), port_, username_.data(), authentication_, key_.data()
+    };
+    const auto existing = std::find_if(saved_connections_.begin(), saved_connections_.end(),
+        [&](const SavedConnection& saved) {
+            return saved.host == connection.host && saved.port == connection.port &&
+                   saved.username == connection.username;
+        });
+    if (existing != saved_connections_.end()) saved_connections_.erase(existing);
+    saved_connections_.insert(saved_connections_.begin(), std::move(connection));
+    save_saved_connections();
+}
 void App::save_profile() {
     std::filesystem::create_directories(config_dir_);
     std::ofstream stream(config_dir_ / "connection.txt");
@@ -250,6 +421,7 @@ void App::save_profile() {
 bool App::connect() {
     try {
         save_profile();
+        remember_connection();
         clear_terminal_view();
         remote_entries_.clear(); remote_selected_.clear();
         host_prompts_.clear(); overwrite_prompts_.clear(); error_.clear();
@@ -374,15 +546,24 @@ void App::draw() {
     ImGui::SetNextWindowPos(viewport->WorkPos);
     ImGui::SetNextWindowSize(viewport->WorkSize);
     ImGui::Begin("Mini Remote Client", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings);
+    auto same_line_if_fits = [](float width) {
+        if (ImGui::GetContentRegionAvail().x >= width + ImGui::GetStyle().ItemSpacing.x)
+            ImGui::SameLine();
+    };
     ImGui::TextUnformatted("Mini Remote Client");
-    ImGui::SameLine();
-    ImGui::TextDisabled(" / %s", host_[0] ? host_.data() : "No connection");
+    const std::string host_label = std::string("/ ") + (host_[0] ? host_.data() : "No connection");
+    same_line_if_fits(ImGui::CalcTextSize(host_label.c_str()).x);
+    ImGui::TextDisabled("%s", host_label.c_str());
+    same_line_if_fits(ImGui::CalcTextSize("Connection").x + ImGui::GetStyle().FramePadding.x * 2);
     if (ImGui::Button("Connection")) show_connection_ = true;
-    ImGui::SameLine();
+    same_line_if_fits(ImGui::CalcTextSize("Disconnect").x + ImGui::GetStyle().FramePadding.x * 2);
     ImGui::BeginDisabled(!remote_.running());
     if (ImGui::Button("Disconnect")) disconnect();
     ImGui::EndDisabled();
-    ImGui::SameLine();
+    same_line_if_fits(ImGui::CalcTextSize("Appearance").x + ImGui::GetStyle().FramePadding.x * 2);
+    if (ImGui::Button("Appearance")) show_appearance_ = true;
+    const std::string status = "SSH: " + terminal_status_ + "   SFTP: " + files_status_;
+    same_line_if_fits(ImGui::CalcTextSize(status.c_str()).x);
     ImGui::TextColored(terminal_connected_ ? ImVec4(0.08f, 0.45f, 0.34f, 1) : ImVec4(0.45f, 0.46f, 0.46f, 1),
         "SSH: %s   SFTP: %s", terminal_status_.c_str(), files_status_.c_str());
     ImGui::Separator();
@@ -400,9 +581,110 @@ void App::draw() {
         ImGui::TextWrapped("%s", error_.c_str());
     }
     if (!transfers_.empty()) transfer_view();
+    appearance_dialog();
     connection_dialog();
     dialogs();
     ImGui::End();
+}
+bool App::apply_terminal_font(const std::string& path) {
+    try {
+        if (!path.empty() && !std::filesystem::is_regular_file(utf8_path(path))) {
+            error_ = "Terminal font file does not exist";
+            return false;
+        }
+        pending_font_path_ = path;
+        error_.clear();
+        return true;
+    } catch (const std::exception& exception) {
+        error_ = exception.what();
+        return false;
+    }
+}
+void App::apply_pending_font() {
+    if (!pending_font_path_) return;
+    const auto path = std::move(*pending_font_path_);
+    pending_font_path_.reset();
+    try {
+        ImFont* font = load_terminal_font(path);
+        if (!font) {
+            error_ = "Could not load terminal font file";
+            return;
+        }
+        save_appearance_settings(config_dir_, {path, ui_scale_});
+        terminal_font_ = font;
+        terminal_font_path_ = path;
+        set(font_path_input_, path);
+        error_.clear();
+    } catch (const std::exception& exception) {
+        error_ = exception.what();
+    }
+}
+void App::apply_ui_scale() {
+    ui_scale_ = std::clamp(ui_scale_, minimum_ui_scale, maximum_ui_scale);
+    auto& style = ImGui::GetStyle();
+    style.ScaleAllSizes(ui_scale_ / applied_ui_scale);
+    style.FontScaleMain = ui_scale_;
+    applied_ui_scale = ui_scale_;
+}
+void App::appearance_dialog() {
+    if (show_appearance_) {
+        ImGui::OpenPopup("Appearance");
+        show_appearance_ = false;
+    }
+    modal_layout(560);
+    if (!ImGui::BeginPopupModal("Appearance", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) return;
+
+    const std::string current_font = terminal_font_path_.empty()
+        ? "System default"
+        : path_text(utf8_path(terminal_font_path_).filename());
+    std::optional<std::string> selected_font;
+    if (ImGui::BeginCombo("Terminal font", current_font.c_str())) {
+        if (ImGui::Selectable("System default", terminal_font_path_.empty()))
+            selected_font = std::string{};
+        for (const auto& [name, path] : terminal_font_options()) {
+            const auto saved_path = path_text(path);
+            if (ImGui::Selectable(name.c_str(), terminal_font_path_ == saved_path))
+                selected_font = saved_path;
+        }
+        ImGui::EndCombo();
+    }
+    if (selected_font) {
+        set(font_path_input_, *selected_font);
+        apply_terminal_font(*selected_font);
+    }
+    ImGui::InputText("Font file", font_path_input_.data(), font_path_input_.size());
+    ImGui::TextDisabled("Use a monospace font to keep terminal columns aligned.");
+    if (ImGui::Button("Apply font file")) apply_terminal_font(font_path_input_.data());
+    if (const char* override = std::getenv("MRC_FONT"); override && *override)
+        ImGui::TextWrapped("MRC_FONT overrides the saved font when the app starts.");
+
+    ImGui::Separator();
+    ImGui::SliderInt("UI scale (%)", &ui_scale_percent_, 75, 200);
+    if (ImGui::Button("Apply scale")) {
+        try {
+            const float scale = std::clamp(ui_scale_percent_ / 100.f, minimum_ui_scale, maximum_ui_scale);
+            save_appearance_settings(config_dir_, {terminal_font_path_, scale});
+            ui_scale_ = scale;
+            apply_ui_scale();
+            error_.clear();
+        } catch (const std::exception& exception) {
+            error_ = exception.what();
+        }
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Reset scale")) {
+        ui_scale_percent_ = 100;
+        try {
+            save_appearance_settings(config_dir_, {terminal_font_path_, 1.f});
+            ui_scale_ = 1.f;
+            apply_ui_scale();
+            error_.clear();
+        } catch (const std::exception& exception) {
+            error_ = exception.what();
+        }
+    }
+    if (ImGui::Button("Close")) ImGui::CloseCurrentPopup();
+    ImGui::EndPopup();
 }
 void App::connection_dialog() {
     if (show_connection_) { ImGui::OpenPopup("Connection settings"); show_connection_ = false; }
@@ -416,6 +698,21 @@ void App::connection_dialog() {
     }
     ImGui::BeginDisabled(remote_.running());
     ImGui::PushItemWidth(-120);
+    if (!saved_connections_.empty() && ImGui::BeginCombo("Saved server", "Select to fill fields")) {
+        for (const auto& connection : saved_connections_) {
+            const auto label = connection.username + " @ " + connection.host + ":" +
+                               std::to_string(connection.port);
+            if (ImGui::Selectable(label.c_str())) {
+                set(host_, connection.host);
+                port_ = connection.port;
+                set(username_, connection.username);
+                authentication_ = connection.authentication;
+                set(key_, connection.key_path);
+                wipe(password_); wipe(passphrase_);
+            }
+        }
+        ImGui::EndCombo();
+    }
     ImGui::InputText("Host", host_.data(), host_.size());
     ImGui::InputInt("Port", &port_, 0);
     ImGui::InputText("Username", username_.data(), username_.size());

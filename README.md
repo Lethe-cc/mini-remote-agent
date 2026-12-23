@@ -18,8 +18,8 @@ handling is portable, but only macOS is verified.
 - Sequential transfer queue with progress, average throughput and cancellation.
 - Disconnecting, by button or by a dropped session, clears the entered host and
   username, empties the terminal screen, dismisses the connection dialog and
-  rewrites the saved profile, so none of it is restored on the next start: no
-  manual cleanup, no typed input.
+  clears the active profile. Saved server entries remain available in the
+  connection dialog.
 - First-use host fingerprint confirmation and persistent OpenSSH known-host
   records. A changed key is rejected before authentication.
 - Separate SSH and SFTP worker threads/connections; network work is not done
@@ -61,6 +61,17 @@ ctest --preset system
 ./build/system/mini-remote-client
 ```
 
+On Windows, the client runs without opening a separate console window and
+follows per-monitor display scaling. Open **Appearance** to choose a terminal
+font, enter a custom font file, or adjust the UI scale from 75% to 200%. These
+choices are saved in the application configuration. To override the saved
+terminal font at launch, set `MRC_FONT` in PowerShell:
+
+```powershell
+$env:MRC_FONT = 'C:\path\to\monospace.ttf'
+.\build\bundled\mini-remote-client.exe
+```
+
 Three presets are provided: `system` (Debug), `release` (Release, same
 dependency search) and `bundled` (Release, every dependency built from the
 pinned sources with `MRC_BUNDLED_*=ON`). The `bundled` build needs Homebrew
@@ -89,8 +100,10 @@ Building the bundled libssh2 prints one deprecation notice from libssh2's own
 `cmake_minimum_required(VERSION 3.7)`; it comes from that project, not this one.
 
 For distribution, include the runtime libraries and third-party license files;
-this project does not yet produce signed application bundles or installers, and
-the executable runs directly from the build directory.
+MinGW builds stage the required GCC runtime DLLs and, when OpenSSL is
+dynamically linked, its crypto DLL next to each executable. This project does
+not yet produce signed application bundles or installers, and the executable
+runs directly from the build directory.
 
 ## Current Workspace Build
 
@@ -101,7 +114,13 @@ directories and downloaded sources under `build/` are not source-controlled.
 
 ## Usage
 
-1. Open Connection, enter the host, port, user and authentication details.
+1. Open Connection and choose a server from Saved server, or enter its host,
+   port, user and authentication details. Choosing an entry fills those fields;
+   entries are saved when Connect is clicked. Host, port, username, auth mode
+   and key path are saved, but not passwords or passphrases. If no key path is
+   saved, the private-key field selects the first existing `~/.ssh/id_ed25519`,
+   `id_ecdsa` or `id_rsa` file (on Windows, `%USERPROFILE%\.ssh`); enter a
+   different path if needed.
 2. Verify a new host's SHA-256 fingerprint independently before trusting it.
    The displayed fingerprint uses hexadecimal bytes, explicitly labeled as
    such, not OpenSSH's default base64 display.
@@ -116,23 +135,27 @@ directories and downloaded sources under `build/` are not source-controlled.
 5. Use Disconnect before changing connections. Disconnecting - whether you press
    the button or the server or network drops the session - clears the entered
    host and username, empties the terminal screen and its scrollback, closes the
-   connection dialog by itself and drops the identity from
-   the saved profile, so nothing has to be selected, typed or re-entered after a
-   restart. Authentication secrets are
+   connection dialog by itself and clears the active profile. Previously saved
+   server entries remain available from the Saved server list. Authentication secrets are
    cleared from application buffers after use and are never saved in profiles.
 
 Configuration is stored in `$XDG_CONFIG_HOME/mini-remote-client`, or
 `~/.config/mini-remote-client` when unset; Windows uses
-`%APPDATA%/mini-remote-client`. The port, authentication mode and key path are
-saved in `connection.txt`, and trusted keys in `known_hosts`. The host and
-username are removed from that file whenever a session closes, so they are never
-restored after a disconnect. No password or passphrase
-is stored. Only change a saved key after independently verifying the server.
+`%APPDATA%/mini-remote-client`. The active profile is in `connection.txt`, saved
+servers are in `saved_connections.txt`, and trusted keys are in `known_hosts`.
+The active profile's host and username are cleared when a session closes, but
+saved server entries remain selectable. No password or passphrase is stored.
+Appearance preferences are stored in `appearance.txt`. Only change a saved key
+after independently verifying the server.
 
 The app draws the terminal with a system monospace font and then merges extra
 faces into it, because no single system face covers a shell prompt. Merged faces
 only fill glyphs the primary font lacks, so Latin metrics stay those of the
-primary font:
+primary font. The **Appearance** dialog lets you switch among detected system
+fonts or enter a `.ttf`, `.ttc` or `.otf` font file; a monospace face is
+recommended to keep terminal columns aligned. Saved font and UI scale settings
+are restored on the next launch. `MRC_FONT`, when set, takes precedence at
+startup:
 
 | Tier | Provides | Candidates |
 | --- | --- | --- |
@@ -216,8 +239,8 @@ machine-specific standard-library paths in the source.
 
 ## Scope and Limitations
 
-- One saved connection profile and one active terminal; no SSH agent, jump
-  hosts, keyboard-interactive/2FA, session tabs or automatic reconnect yet.
+- One active terminal; no SSH agent, jump hosts, keyboard-interactive/2FA,
+  session tabs or automatic reconnect yet.
 - File transfers are single regular files, not recursive directories,
   symlinks, synchronization or resumable transfers. Uploads use mode 0600 and
   do not preserve source permissions/timestamps. Sources are rechecked when

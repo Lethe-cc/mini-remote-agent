@@ -7,11 +7,56 @@
 #include <imgui_impl_glfw.h>
 #include <imgui_impl_opengl3.h>
 #endif
+#include <cmath>
+#include <cstring>
 #include <cstdlib>
+#include <cstdint>
 #include <iostream>
 #include <string_view>
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 
 namespace {
+#ifdef _WIN32
+template<class Function>
+Function user32_function(const char* name) {
+    const FARPROC address = GetProcAddress(GetModuleHandleW(L"user32.dll"), name);
+    Function function{};
+    static_assert(sizeof(function) == sizeof(address));
+    std::memcpy(&function, &address, sizeof(function));
+    return function;
+}
+
+void enable_windows_dpi_awareness() {
+    using SetDpiContext = BOOL(WINAPI*)(HANDLE);
+    const auto set_context = user32_function<SetDpiContext>("SetProcessDpiAwarenessContext");
+    // The documented opaque handle for DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2.
+    if (set_context && set_context(reinterpret_cast<HANDLE>(static_cast<std::intptr_t>(-4))))
+        return;
+    using SetDpiAware = BOOL(WINAPI*)();
+    const auto set_aware = user32_function<SetDpiAware>("SetProcessDPIAware");
+    if (set_aware) set_aware();
+}
+#endif
+
+#ifdef _WIN32
+void update_dpi_scale(GLFWwindow* window, float& previous_scale) {
+    float x_scale = 1.f, y_scale = 1.f;
+    glfwGetWindowContentScale(window, &x_scale, &y_scale);
+    const float scale = std::isfinite(x_scale) && std::isfinite(y_scale) &&
+                        x_scale > 0.f && y_scale > 0.f ? (x_scale + y_scale) * 0.5f : 1.f;
+    if (std::abs(scale - previous_scale) < 0.01f) return;
+    auto& style = ImGui::GetStyle();
+    style.ScaleAllSizes(scale / previous_scale);
+    style.FontScaleDpi = scale;
+    previous_scale = scale;
+}
+#endif
+
 void style() {
     ImGui::StyleColorsLight();
     auto& style = ImGui::GetStyle();
@@ -37,10 +82,16 @@ void style() {
     style.Colors[ImGuiCol_PlotHistogram] = ImVec4(0.76f, 0.39f, 0.24f, 1);
 }
 }
-int main(int argc, char** argv) {
+static int run_application(int argc, char** argv) {
     const bool smoke = argc > 1 && std::string_view(argv[1]) == "--smoke-test";
+#ifdef _WIN32
+    enable_windows_dpi_awareness();
+#endif
     glfwSetErrorCallback([](int code, const char* message) { std::cerr << "GLFW " << code << ": " << message << '\n'; });
     if (!glfwInit()) return 1;
+#ifdef _WIN32
+    glfwWindowHint(GLFW_SCALE_TO_MONITOR, GLFW_TRUE);
+#endif
     glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 3);
     glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 2);
     glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
@@ -61,12 +112,19 @@ int main(int argc, char** argv) {
     int result = 0;
     try {
         mrc::App app(font);
+#ifdef _WIN32
+        float dpi_scale = 1.f;
+#endif
         int frames = 0;
         while (!glfwWindowShouldClose(window)) {
             glfwPollEvents();
+#ifdef _WIN32
+            update_dpi_scale(window, dpi_scale);
+#endif
             ImGui_ImplOpenGL3_NewFrame(); ImGui_ImplGlfw_NewFrame(); ImGui::NewFrame();
             app.draw();
             ImGui::Render();
+            app.apply_pending_font();
             int width, height;
             glfwGetFramebufferSize(window, &width, &height);
             glViewport(0, 0, width, height);
@@ -82,3 +140,13 @@ int main(int argc, char** argv) {
     glfwDestroyWindow(window); glfwTerminate();
     return result;
 }
+int main(int argc, char** argv) {
+    return run_application(argc, argv);
+}
+#ifdef _WIN32
+int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR command_line, int) {
+    char executable[] = "mini-remote-client";
+    char* arguments[] = {executable, command_line};
+    return run_application(*command_line ? 2 : 1, arguments);
+}
+#endif

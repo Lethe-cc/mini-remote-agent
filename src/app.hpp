@@ -9,6 +9,7 @@
 #include <map>
 #include <optional>
 #include <string>
+#include <vector>
 
 namespace mrc {
 // Builds the terminal font and the glyph ranges it bakes. Monospace faces such as
@@ -18,7 +19,14 @@ namespace mrc {
 // and an installed icon font is merged when one is found. Both are declared here so
 // the ranges and the resulting coverage can be checked by tests.
 ImFont* load_terminal_font();
+ImFont* load_terminal_font(const std::string& font_path);
 const ImWchar* terminal_glyph_ranges(ImFontAtlas* atlas);
+struct AppearanceSettings {
+    std::string terminal_font_path;
+    float ui_scale{1.f};
+};
+AppearanceSettings load_appearance_settings(const std::filesystem::path& config_dir);
+void save_appearance_settings(const std::filesystem::path& config_dir, const AppearanceSettings& settings);
 class LocalDirectory {
 public:
     struct Result {
@@ -45,6 +53,7 @@ class App {
 public:
     explicit App(ImFont* terminal_font);
     void draw();
+    void apply_pending_font();
     // Connection lifecycle, shared by the dialog buttons and the remote event
     // handling. A closed connection forgets the entered host and username.
     bool connect();
@@ -64,8 +73,18 @@ private:
         bool finished{};
         std::chrono::steady_clock::time_point started{};
     };
+    struct SavedConnection {
+        std::string host;
+        int port{22};
+        std::string username;
+        int authentication{};
+        std::string key_path;
+    };
     void events();
     void connection_dialog();
+    void appearance_dialog();
+    bool apply_terminal_font(const std::string& path);
+    void apply_ui_scale();
     void terminal_view();
     void terminal_input();
     void files_view();
@@ -79,12 +98,21 @@ private:
     void file_action(Operation operation, bool remote);
     void save_profile();
     void load_profile();
+    void load_saved_connections();
+    void save_saved_connections();
+    void remember_connection();
     std::string selection_text() const;
     LocalDirectory local_directory_;
     Remote remote_;
     Terminal terminal_;
     ImFont* terminal_font_;
     std::filesystem::path config_dir_;
+    std::string terminal_font_path_;
+    std::optional<std::string> pending_font_path_;
+    std::array<char, 4096> font_path_input_{};
+    float ui_scale_{1.f};
+    int ui_scale_percent_{100};
+    std::vector<SavedConnection> saved_connections_;
     std::array<char, 256> host_{};
     std::array<char, 128> username_{};
     std::array<char, 256> password_{};
@@ -93,6 +121,7 @@ private:
     int port_{22};
     int authentication_{};
     bool show_connection_{true};
+    bool show_appearance_{};
     bool close_settings_dialog_{};
     bool terminal_connected_{};
     bool files_connected_{};
