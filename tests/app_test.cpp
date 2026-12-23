@@ -29,6 +29,11 @@ constexpr const char* user_home_environment = "HOME";
 int set_environment_variable(const char* name, const char* value) { return setenv(name, value, 1); }
 int unset_environment_variable(const char* name) { return unsetenv(name); }
 #endif
+// ClosePopupToLevel asserts on an empty stack, and startup no longer opens a
+// dialog, so cleanup between test cases must check the stack first.
+void close_open_popups() {
+    if (!ImGui::GetCurrentContext()->OpenPopupStack.empty()) ImGui::ClosePopupToLevel(0, true);
+}
 }
 
 void test_local_directory() {
@@ -282,7 +287,7 @@ void test_terminal_context_menu(ImFont* font) {
             io.AddMouseButtonEvent(button, false); frame();
         };
         frame();
-        ImGui::ClosePopupToLevel(0, true);
+        close_open_popups();
         frame(); frame();
         auto& context = *ImGui::GetCurrentContext();
         click(ImVec2(10, 10), ImGuiMouseButton_Right);
@@ -856,7 +861,7 @@ int main(int argc, char** argv) {
         mrc::App app(font);
         auto frame = [&] { ImGui::NewFrame(); app.draw(); ImGui::Render(); };
         frame();
-        ImGui::ClosePopupToLevel(0, true);
+        close_open_popups();
         frame();
         auto& context = *ImGui::GetCurrentContext();
         ImGuiTabBar* views = nullptr;
