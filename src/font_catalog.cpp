@@ -34,11 +34,15 @@ std::string path_text(const std::filesystem::path& path) {
     const auto text = path.u8string();
     return {reinterpret_cast<const char*>(text.data()), text.size()};
 }
+#ifdef _WIN32
+// Only the Windows font scanner filters by extension; the catalog on other
+// platforms comes from fixed candidate lists that are existence-checked instead.
 bool font_extension(const std::filesystem::path& path) {
     auto ext = path_text(path.extension());
     std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
     return ext == ".ttf" || ext == ".ttc" || ext == ".otf";
 }
+#endif
 }
 
 bool supported_terminal_font(const std::filesystem::path& path) {
