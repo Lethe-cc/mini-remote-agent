@@ -78,9 +78,82 @@ public:
         pending.clear();
     }
 };
+void test_multiple_connections(mrc::ConnectionConfig config, const std::filesystem::path& root, int second_port = 0) {
+    config.known_hosts = root / "multi_known_hosts";
+    auto other_config = config;
+    if (second_port) other_config.port = second_port;
+    Harness first;
+    first.remote.connect(config);
+    {
+        Harness second;
+        second.remote.connect(other_config);
+        auto wait_for_prompt = [](Harness& harness) {
+            const auto deadline = std::chrono::steady_clock::now() + 15s;
+            while (std::chrono::steady_clock::now() < deadline) {
+                for (auto& event : harness.remote.poll()) {
+                    if (event.type == mrc::EventType::HostKey) return;
+                    if (event.type == mrc::EventType::Error) throw std::runtime_error(event.text);
+                    harness.pending.push_back(std::move(event));
+                }
+                std::this_thread::sleep_for(5ms);
+            }
+            throw std::runtime_error("Timed out waiting for simultaneous host-key prompts");
+        };
+        wait_for_prompt(first);
+        wait_for_prompt(second);
+        first.remote.trust(true);
+        second.remote.trust(true);
+        first.wait(mrc::EventType::Status, 0, false);
+        first.wait(mrc::EventType::Status);
+        second.wait(mrc::EventType::Status, 0, false);
+        second.wait(mrc::EventType::Status);
+        require(first.remote.send("echo FIRST_SESSION\r"), "First terminal rejected input");
+        require(second.remote.send("echo SECOND_SESSION\r"), "Second terminal rejected input");
+        std::string first_text, second_text;
+        while (first_text.find("FIRST_SESSION") == std::string::npos)
+            first_text += first.wait(mrc::EventType::TerminalData, 0, false).text;
+        while (second_text.find("SECOND_SESSION") == std::string::npos)
+            second_text += second.wait(mrc::EventType::TerminalData, 0, false).text;
+        require(first_text.find("SECOND_SESSION") == std::string::npos &&
+                second_text.find("FIRST_SESSION") == std::string::npos,
+                "Terminal output crossed connection boundaries");
+        first.submit({101, mrc::Operation::List, "."});
+        second.submit({101, mrc::Operation::List, "."});
+        const auto first_directory = first.wait(mrc::EventType::Directory, 101);
+        const auto second_directory = second.wait(mrc::EventType::Directory, 101);
+        if (second_port)
+            require(first_directory.text != second_directory.text, "Remote directory results crossed connection boundaries");
+        second.disconnect();
+    }
+    {
+        Harness again;
+        again.remote.connect(other_config);
+        again.wait(mrc::EventType::Status, 0, false);
+        again.wait(mrc::EventType::Status);
+        require(again.trust_requests == 0, "Concurrent trust lost the second host key");
+        again.disconnect();
+    }
+    {
+        Harness again;
+        again.remote.connect(config);
+        again.wait(mrc::EventType::Status, 0, false);
+        again.wait(mrc::EventType::Status);
+        require(again.trust_requests == 0, "Concurrent trust lost the first host key");
+        again.disconnect();
+    }
+    require(first.remote.running(), "Closing another connection stopped the first");
+    require(first.remote.send("echo STILL_CONNECTED\r"), "Remaining terminal rejected input");
+    std::string remaining;
+    while (remaining.find("STILL_CONNECTED") == std::string::npos)
+        remaining += first.wait(mrc::EventType::TerminalData, 0, false).text;
+    first.submit({102, mrc::Operation::List, "."});
+    first.wait(mrc::EventType::Directory, 102);
+    first.disconnect();
+}
 int main(int argc, char** argv) {
     try {
-        require(argc == 6, "Expected port, username, private-key, fixture-directory, wrong-known-hosts");
+        require(argc == 6 || (argc == 8 && std::string(argv[6]) == "--multi-only"),
+                "Expected port, username, private-key, fixture-directory, wrong-known-hosts");
         const auto root = std::filesystem::path(argv[4]);
         mrc::ConnectionConfig config;
         config.host = "127.0.0.1";
@@ -88,6 +161,11 @@ int main(int argc, char** argv) {
         config.username = argv[2];
         config.private_key = argv[3];
         config.known_hosts = root / "known_hosts";
+        test_multiple_connections(config, root, argc == 8 ? std::stoi(argv[7]) : 0);
+        if (argc == 8) {
+            std::cout << "Multiple SSH/SFTP connections remain independent\n";
+            return 0;
+        }
         Harness harness;
         harness.remote.connect(config);
         harness.wait(mrc::EventType::Status, 0, false);

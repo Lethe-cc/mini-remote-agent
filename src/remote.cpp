@@ -29,6 +29,27 @@
 namespace mrc {
 namespace {
 using Clock = std::chrono::steady_clock;
+std::mutex known_hosts_mutex;
+struct RemoteRuntime {
+    RemoteRuntime() {
+#ifdef _WIN32
+        WSADATA data{};
+        if (WSAStartup(MAKEWORD(2, 2), &data)) throw std::runtime_error("Winsock initialization failed");
+#endif
+        if (libssh2_init(0)) {
+#ifdef _WIN32
+            WSACleanup();
+#endif
+            throw std::runtime_error("libssh2 initialization failed");
+        }
+    }
+    ~RemoteRuntime() {
+        libssh2_exit();
+#ifdef _WIN32
+        WSACleanup();
+#endif
+    }
+};
 #ifdef _WIN32
 using Socket = SOCKET;
 constexpr Socket invalid_socket = INVALID_SOCKET;
@@ -172,7 +193,8 @@ public:
     }
     void verify(const ConnectionConfig& config) {
         std::unique_lock host_lock(owner.host_mutex_);
-        const std::unique_ptr<LIBSSH2_KNOWNHOSTS, decltype(&libssh2_knownhost_free)> hosts(
+        std::unique_lock database_lock(known_hosts_mutex);
+        std::unique_ptr<LIBSSH2_KNOWNHOSTS, decltype(&libssh2_knownhost_free)> hosts(
             libssh2_knownhost_init(session), libssh2_knownhost_free);
         if (!hosts) throw std::runtime_error("Cannot allocate known-host database");
         if (std::filesystem::exists(config.known_hosts))
@@ -187,6 +209,7 @@ public:
         if (result == LIBSSH2_KNOWNHOST_CHECK_MATCH) return;
         if (result != LIBSSH2_KNOWNHOST_CHECK_NOTFOUND)
             throw std::runtime_error("HOST KEY MISMATCH: connection refused. Verify the server before updating known_hosts.");
+        database_lock.unlock();
         {
             std::lock_guard lock(owner.mutex_);
             owner.trust_decision_ = 0;
@@ -197,6 +220,16 @@ public:
             owner.wake_.wait(lock, stop, [&] { return owner.trust_decision_ != 0; });
             if (stop.stop_requested() || owner.trust_decision_ != 1) throw std::runtime_error("Host key not trusted");
         }
+        database_lock.lock();
+        hosts.reset(libssh2_knownhost_init(session));
+        if (!hosts) throw std::runtime_error("Cannot allocate known-host database");
+        if (std::filesystem::exists(config.known_hosts))
+            check(libssh2_knownhost_readfile(hosts.get(), config.known_hosts.string().c_str(), LIBSSH2_KNOWNHOST_FILE_OPENSSH), "Read known hosts");
+        found = nullptr;
+        const int updated = libssh2_knownhost_checkp(hosts.get(), config.host.c_str(), config.port, key, length, mask, &found);
+        if (updated == LIBSSH2_KNOWNHOST_CHECK_MATCH) return;
+        if (updated != LIBSSH2_KNOWNHOST_CHECK_NOTFOUND)
+            throw std::runtime_error("HOST KEY MISMATCH: connection refused. Verify the server before updating known_hosts.");
         const auto hostname = config.port == 22 ? config.host : "[" + config.host + "]:" + std::to_string(config.port);
         check(libssh2_knownhost_addc(hosts.get(), hostname.c_str(), nullptr, key, length, nullptr, 0, mask, nullptr), "Store host key");
         std::filesystem::create_directories(config.known_hosts.parent_path());
@@ -216,20 +249,13 @@ public:
 };
 
 Remote::Remote() {
-#ifdef _WIN32
-    WSADATA data{};
-    if (WSAStartup(MAKEWORD(2, 2), &data)) throw std::runtime_error("Winsock initialization failed");
-#endif
-    if (libssh2_init(0)) throw std::runtime_error("libssh2 initialization failed");
+    static RemoteRuntime runtime;
+    (void)runtime;
 }
 Remote::~Remote() {
     disconnect();
     if (terminal_thread_.joinable()) terminal_thread_.join();
     if (files_thread_.joinable()) files_thread_.join();
-    libssh2_exit();
-#ifdef _WIN32
-    WSACleanup();
-#endif
 }
 bool Remote::running() const { return terminal_running_ || files_running_; }
 void Remote::connect(ConnectionConfig config) {

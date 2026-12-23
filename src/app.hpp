@@ -7,6 +7,7 @@
 #include <chrono>
 #include <deque>
 #include <map>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
@@ -49,9 +50,9 @@ private:
     std::jthread thread_;
 };
 
-class App {
+class Session {
 public:
-    explicit App(ImFont* terminal_font);
+    explicit Session(ImFont* terminal_font);
     void draw();
     void apply_pending_font();
     // Connection lifecycle, shared by the dialog buttons and the remote event
@@ -63,6 +64,7 @@ public:
     std::string username() const { return username_.data(); }
     std::string terminal_text() const { return terminal_.visible_text(scroll_); }
 private:
+    friend class App;
     void forget_identity();
     void clear_terminal_view();
     struct Transfer {
@@ -153,5 +155,30 @@ private:
     bool selected_{};
     int selection_start_{};
     int selection_end_{};
+};
+
+class App {
+public:
+    explicit App(ImFont* terminal_font);
+    void draw();
+    void apply_pending_font();
+    bool connect();
+    void disconnect();
+    bool connected() const;
+    std::string host() const;
+    std::string username() const;
+    std::string terminal_text() const;
+private:
+    struct Tab {
+        uint64_t id;
+        std::unique_ptr<Session> session;
+    };
+    void add_session();
+    void synchronize_appearance();
+    std::vector<Tab> tabs_;
+    size_t active_tab_{};
+    uint64_t next_tab_id_{};
+    uint64_t select_tab_{};
+    ImFont* terminal_font_;
 };
 }

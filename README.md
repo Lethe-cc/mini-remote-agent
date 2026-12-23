@@ -121,6 +121,9 @@ directories and downloaded sources under `build/` are not source-controlled.
    saved, the private-key field selects the first existing `~/.ssh/id_ed25519`,
    `id_ecdsa` or `id_rsa` file (on Windows, `%USERPROFILE%\.ssh`); enter a
    different path if needed.
+   Use **+ New connection** to open another independent connection tab; switching
+   tabs leaves other connections and transfers running. Close a tab with its
+   close button to end that connection.
 2. Verify a new host's SHA-256 fingerprint independently before trusting it.
    The displayed fingerprint uses hexadecimal bytes, explicitly labeled as
    such, not OpenSSH's default base64 display.
@@ -241,8 +244,7 @@ machine-specific standard-library paths in the source.
 
 ## Scope and Limitations
 
-- One active terminal; no SSH agent, jump hosts, keyboard-interactive/2FA,
-  session tabs or automatic reconnect yet.
+- No SSH agent, jump hosts, keyboard-interactive/2FA or automatic reconnect yet.
 - File transfers are single regular files, not recursive directories,
   symlinks, synchronization or resumable transfers. Uploads use mode 0600 and
   do not preserve source permissions/timestamps. Sources are rechecked when

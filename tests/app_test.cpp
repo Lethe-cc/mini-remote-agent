@@ -245,6 +245,153 @@ void test_terminal_context_menu(ImFont* font) {
     std::cout << "Terminal context menu copies and disables paste while disconnected\n";
 }
 
+void test_multiple_connection_tabs(ImFont* font) {
+    const auto config_dir = mrc::config_directory();
+    auto profile = [&](const char* host, const char* user) {
+        std::ofstream file(config_dir / "connection.txt");
+        file << std::quoted(std::string(host)) << " 22 "
+             << std::quoted(std::string(user)) << " 0 \"\"\n";
+    };
+    profile("first.example", "first");
+    mrc::App app(font);
+    auto& io = ImGui::GetIO();
+    auto frame = [&] { ImGui::NewFrame(); app.draw(); ImGui::Render(); };
+    auto click = [&](ImVec2 position) {
+        io.AddMousePosEvent(position.x, position.y); frame();
+        io.AddMouseButtonEvent(0, true); frame();
+        io.AddMouseButtonEvent(0, false); frame(); frame();
+    };
+    auto connections = [&]() -> ImGuiTabBar* {
+        auto& bars = ImGui::GetCurrentContext()->TabBars;
+        for (int index = 0; index < bars.GetMapSize(); ++index) {
+            auto* bar = bars.TryGetMapData(index);
+            if (!bar || bar->CurrFrameVisible != ImGui::GetFrameCount()) continue;
+            for (auto& tab : bar->Tabs)
+                if (std::string_view(ImGui::TabBarGetTabName(bar, &tab)) == "+ New connection") return bar;
+        }
+        throw std::runtime_error("Connection tab bar not found");
+    };
+    auto tab_position = [&](const char* name, bool close = false) {
+        auto* bar = connections();
+        for (auto& tab : bar->Tabs) {
+            if (std::string_view(ImGui::TabBarGetTabName(bar, &tab)).find(name) == 0) {
+                const float x = close ? tab.Width - ImGui::GetStyle().FramePadding.x - ImGui::GetFontSize() * .5f : tab.Width * .5f;
+                return ImVec2(bar->BarRect.Min.x + tab.Offset + x,
+                              (bar->BarRect.Min.y + bar->BarRect.Max.y) * .5f);
+            }
+        }
+        throw std::runtime_error("Connection tab not found");
+    };
+    frame(); frame();
+    ImGui::ClosePopupToLevel(0, true);
+    frame(); frame();
+    profile("second.example", "second");
+    click(tab_position("+ New connection"));
+    frame(); frame();
+    if (app.host() != "second.example") throw std::runtime_error("New connection tab was not selected");
+    ImGui::ClosePopupToLevel(0, true);
+    frame(); frame();
+    click(tab_position("first.example"));
+    if (app.host() != "first.example" || app.username() != "first")
+        throw std::runtime_error("Switching tabs lost the first connection identity");
+    click(tab_position("second.example"));
+    if (app.host() != "second.example" || app.username() != "second")
+        throw std::runtime_error("Switching tabs lost the second connection identity");
+    app.disconnect();
+    frame();
+    click(tab_position("first.example"));
+    if (app.host() != "first.example" || app.username() != "first")
+        throw std::runtime_error("Disconnecting one tab affected another");
+    click(tab_position("New connection###", true));
+    if (connections()->Tabs.Size != 2 || app.host() != "first.example")
+        throw std::runtime_error("Closing one tab affected another connection");
+    std::cout << "Connection tabs preserve independent identities and disconnect independently\n";
+}
+
+void test_live_connection_tabs(ImFont* font, int first_port, int second_port,
+                               const std::string& key, const std::filesystem::path& known_hosts) {
+    const auto config_dir = mrc::config_directory();
+    std::filesystem::create_directories(config_dir);
+    std::filesystem::copy_file(known_hosts, config_dir / "known_hosts",
+                               std::filesystem::copy_options::overwrite_existing);
+    auto profile = [&](int port) {
+        std::ofstream file(config_dir / "connection.txt");
+        file << std::quoted(std::string("127.0.0.1")) << ' ' << port << ' '
+             << std::quoted(std::string("test")) << " 1 " << std::quoted(key) << '\n';
+    };
+    auto& io = ImGui::GetIO();
+    profile(first_port);
+    mrc::App app(font);
+    auto frame = [&] { ImGui::NewFrame(); app.draw(); ImGui::Render(); };
+    auto click = [&](ImVec2 position) {
+        io.AddMousePosEvent(position.x, position.y); frame();
+        io.AddMouseButtonEvent(0, true); frame();
+        io.AddMouseButtonEvent(0, false); frame(); frame();
+    };
+    auto tab_position = [&](const char* name, bool close = false) {
+        auto& bars = ImGui::GetCurrentContext()->TabBars;
+        for (int index = 0; index < bars.GetMapSize(); ++index) {
+            auto* bar = bars.TryGetMapData(index);
+            if (!bar || bar->CurrFrameVisible != ImGui::GetFrameCount()) continue;
+            for (auto& tab : bar->Tabs) {
+                if (std::string_view(ImGui::TabBarGetTabName(bar, &tab)).find(name) != std::string_view::npos) {
+                    const float x = close ? tab.Width - ImGui::GetStyle().FramePadding.x - ImGui::GetFontSize() * .5f : tab.Width * .5f;
+                    return ImVec2(bar->BarRect.Min.x + tab.Offset + x, (bar->BarRect.Min.y + bar->BarRect.Max.y) * .5f);
+                }
+            }
+        }
+        throw std::runtime_error("Live connection tab not found");
+    };
+    auto wait_until = [&](auto predicate, const char* message) {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(15);
+        while (std::chrono::steady_clock::now() < deadline) {
+            frame();
+            if (predicate()) return;
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        throw std::runtime_error(message);
+    };
+    auto send_marker = [&](const char* marker) {
+        ImGuiWindow* screen = nullptr;
+        for (auto* window : ImGui::GetCurrentContext()->Windows)
+            if (window->Active && std::string_view(window->Name).find("Terminal screen") != std::string_view::npos)
+                screen = window;
+        if (!screen) throw std::runtime_error("Live terminal screen not found");
+        click(ImVec2(screen->DC.CursorStartPos.x + 10.f, screen->DC.CursorStartPos.y + 10.f));
+        for (int index = 0; index < 30; ++index) { frame(); std::this_thread::sleep_for(std::chrono::milliseconds(5)); }
+        io.AddInputCharactersUTF8(marker);
+        frame();
+        wait_until([&] { return app.terminal_text().find(marker) != std::string::npos; },
+                   "Live terminal did not echo input");
+    };
+    frame(); frame();
+    ImGui::ClosePopupToLevel(0, true);
+    frame();
+    if (!app.connect()) throw std::runtime_error("First tab rejected connection");
+    wait_until([&] { return app.connected(); }, "First tab did not connect");
+    send_marker("FIRST_TAB");
+    profile(second_port);
+    click(tab_position("+ New connection"));
+    frame(); frame();
+    ImGui::ClosePopupToLevel(0, true);
+    frame();
+    if (!app.connect()) throw std::runtime_error("Second tab rejected connection");
+    wait_until([&] { return app.connected(); }, "Second tab did not connect");
+    send_marker("SECOND_TAB");
+    if (app.terminal_text().find("FIRST_TAB") != std::string::npos)
+        throw std::runtime_error("First terminal output appeared in the second tab");
+    click(tab_position("###connection-1"));
+    if (!app.connected() || app.terminal_text().find("FIRST_TAB") == std::string::npos ||
+        app.terminal_text().find("SECOND_TAB") != std::string::npos)
+        throw std::runtime_error("Switching tabs lost or mixed first terminal state");
+    click(tab_position("###connection-2"));
+    click(tab_position("###connection-1", true));
+    if (!app.connected() || app.terminal_text().find("SECOND_TAB") == std::string::npos)
+        throw std::runtime_error("Closing the first tab interrupted the second");
+    send_marker("STILL_CONNECTED");
+    std::cout << "Live connection tabs retain independent terminals after switching and closing\n";
+}
+
 void test_identity_cleared_on_disconnect(ImFont* font) {
     struct Fixture {
         std::filesystem::path dir = std::filesystem::temp_directory_path() / ("mrc-profile-" + std::to_string(std::random_device{}()));
@@ -444,6 +591,17 @@ int main(int argc, char** argv) {
     io.DeltaTime = 1.0f / 60;
     auto* font = io.Fonts->AddFontDefault();
     io.Fonts->Build();
+    if (argc == 6 && std::string_view(argv[1]) == "--live-tabs") {
+        int live_result = 0;
+        try {
+            test_live_connection_tabs(font, std::stoi(argv[2]), std::stoi(argv[3]), argv[4], argv[5]);
+        } catch (const std::exception& error) {
+            std::cerr << error.what() << '\n';
+            live_result = 1;
+        }
+        ImGui::DestroyContext();
+        return live_result;
+    }
     int result = 0;
     try {
         test_local_directory();
@@ -454,15 +612,23 @@ int main(int argc, char** argv) {
         test_app_applies_saved_ui_scale(font);
         test_connection_dialog_layout(font);
         test_terminal_context_menu(font);
+        test_multiple_connection_tabs(font);
         mrc::App app(font);
         auto frame = [&] { ImGui::NewFrame(); app.draw(); ImGui::Render(); };
         frame();
         ImGui::ClosePopupToLevel(0, true);
         frame();
         auto& context = *ImGui::GetCurrentContext();
-        if (context.TabBars.GetAliveCount() == 0) throw std::runtime_error("Missing workspace tabs");
-        auto& bar = *context.TabBars.GetByIndex(0);
-        if (bar.Tabs.Size != 2) throw std::runtime_error("Expected terminal and file tabs");
+        ImGuiTabBar* views = nullptr;
+        for (int index = 0; index < context.TabBars.GetMapSize(); ++index) {
+            auto* candidate = context.TabBars.TryGetMapData(index);
+            if (candidate && candidate->CurrFrameVisible == ImGui::GetFrameCount() && candidate->Tabs.Size == 2 &&
+                std::string_view(ImGui::TabBarGetTabName(candidate, &candidate->Tabs[0])) == "Terminal" &&
+                std::string_view(ImGui::TabBarGetTabName(candidate, &candidate->Tabs[1])) == "Files")
+                views = candidate;
+        }
+        if (!views) throw std::runtime_error("Expected terminal and file tabs");
+        auto& bar = *views;
         const auto expected = bar.Tabs[1].ID;
         const ImVec2 target{bar.BarRect.Min.x + bar.Tabs[1].Offset + bar.Tabs[1].Width / 2,
                             (bar.BarRect.Min.y + bar.BarRect.Max.y) / 2};

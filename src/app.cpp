@@ -327,7 +327,7 @@ void LocalDirectory::worker(std::stop_token stop) {
     }
 }
 
-App::App(ImFont* terminal_font) : terminal_font_(terminal_font), config_dir_(config_directory()) {
+Session::Session(ImFont* terminal_font) : terminal_font_(terminal_font), config_dir_(config_directory()) {
     const auto appearance = load_appearance_settings(config_dir_);
     terminal_font_path_ = appearance.terminal_font_path;
     if (const char* override = std::getenv("MRC_FONT"); override && *override)
@@ -347,7 +347,7 @@ App::App(ImFont* terminal_font) : terminal_font_(terminal_font), config_dir_(con
     }
     refresh_local();
 }
-void App::load_profile() {
+void Session::load_profile() {
     std::ifstream stream(config_dir_ / "connection.txt");
     std::string host, username, key;
     int port = 22, mode = 0;
@@ -356,7 +356,8 @@ void App::load_profile() {
         port_ = std::clamp(port, 1, 65535); authentication_ = mode == 1 ? 1 : 0;
     }
 }
-void App::load_saved_connections() {
+void Session::load_saved_connections() {
+    saved_connections_.clear();
     const auto path = config_dir_ / "saved_connections.txt";
     std::ifstream stream(path);
     if (!stream) {
@@ -387,7 +388,7 @@ void App::load_saved_connections() {
     }
     if (stream.bad()) error_ = "Could not read saved server list";
 }
-void App::save_saved_connections() {
+void Session::save_saved_connections() {
     std::filesystem::create_directories(config_dir_);
     std::ofstream stream(config_dir_ / "saved_connections.txt");
     if (!stream) throw std::runtime_error("Cannot save saved server list");
@@ -398,7 +399,8 @@ void App::save_saved_connections() {
     }
     if (!stream) throw std::runtime_error("Cannot save saved server list");
 }
-void App::remember_connection() {
+void Session::remember_connection() {
+    load_saved_connections();
     SavedConnection connection{
         host_.data(), port_, username_.data(), authentication_, key_.data()
     };
@@ -411,14 +413,14 @@ void App::remember_connection() {
     saved_connections_.insert(saved_connections_.begin(), std::move(connection));
     save_saved_connections();
 }
-void App::save_profile() {
+void Session::save_profile() {
     std::filesystem::create_directories(config_dir_);
     std::ofstream stream(config_dir_ / "connection.txt");
     stream << std::quoted(host_.data()) << '\n' << port_ << '\n' << std::quoted(username_.data()) << '\n'
            << authentication_ << '\n' << std::quoted(key_.data()) << '\n';
     if (!stream) throw std::runtime_error("Cannot save connection profile");
 }
-bool App::connect() {
+bool Session::connect() {
     try {
         save_profile();
         remember_connection();
@@ -438,9 +440,17 @@ bool App::connect() {
         return false;
     }
 }
-void App::disconnect() {
+void Session::disconnect() {
     remote_.disconnect();
     terminal_connected_ = false; files_connected_ = false;
+    terminal_status_ = "Disconnected"; files_status_ = "Disconnected";
+    listing_ = false;
+    remote_entries_.clear(); remote_selected_.clear();
+    remote_path_ = ".";
+    set(remote_input_, remote_path_);
+    for (auto& [id, transfer] : transfers_) {
+        if (!transfer.finished) { transfer.status = "Disconnected"; transfer.finished = true; }
+    }
     host_prompts_.clear(); overwrite_prompts_.clear();
     forget_identity();
     // The previous session's screen belongs to the connection that just ended.
@@ -448,17 +458,23 @@ void App::disconnect() {
     // An empty dialog needs no further input, so it dismisses itself.
     close_settings_dialog_ = true;
 }
-void App::clear_terminal_view() {
+void Session::clear_terminal_view() {
     terminal_.reset();
     scroll_ = 0;
     selected_ = false;
     selection_start_ = selection_end_ = 0;
 }
-void App::forget_identity() {
+void Session::forget_identity() {
     // A closed session must not leave the previous address and user behind, not even
     // for the next start, so the saved profile is rewritten without them. Port,
     // authentication mode and key path are kept as convenience.
+    std::ifstream profile(config_dir_ / "connection.txt");
+    std::string saved_host, saved_user;
+    int saved_port = 0;
+    const bool owns_profile = static_cast<bool>(profile >> std::quoted(saved_host) >> saved_port >> std::quoted(saved_user)) &&
+                              saved_host == host_.data() && saved_user == username_.data() && saved_port == port_;
     set(host_, ""); set(username_, "");
+    if (!owns_profile) return;
     std::error_code ignored;
     try {
         save_profile();
@@ -468,7 +484,7 @@ void App::forget_identity() {
         std::filesystem::remove(config_dir_ / "connection.txt", ignored);
     }
 }
-void App::events() {
+void Session::events() {
     if (auto result = local_directory_.poll(); result && result->id == local_listing_id_) {
         local_listing_ = false;
         if (result->error.empty()) {
@@ -540,12 +556,7 @@ void App::events() {
     auto output = terminal_.take_output();
     if (!output.empty() && terminal_connected_ && !remote_.send(std::move(output))) error_ = "Terminal input queue is full";
 }
-void App::draw() {
-    events();
-    const auto* viewport = ImGui::GetMainViewport();
-    ImGui::SetNextWindowPos(viewport->WorkPos);
-    ImGui::SetNextWindowSize(viewport->WorkSize);
-    ImGui::Begin("Mini Remote Client", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings);
+void Session::draw() {
     auto same_line_if_fits = [](float width) {
         if (ImGui::GetContentRegionAvail().x >= width + ImGui::GetStyle().ItemSpacing.x)
             ImGui::SameLine();
@@ -584,9 +595,8 @@ void App::draw() {
     appearance_dialog();
     connection_dialog();
     dialogs();
-    ImGui::End();
 }
-bool App::apply_terminal_font(const std::string& path) {
+bool Session::apply_terminal_font(const std::string& path) {
     try {
         if (!path.empty() && !std::filesystem::is_regular_file(utf8_path(path))) {
             error_ = "Terminal font file does not exist";
@@ -600,7 +610,7 @@ bool App::apply_terminal_font(const std::string& path) {
         return false;
     }
 }
-void App::apply_pending_font() {
+void Session::apply_pending_font() {
     if (!pending_font_path_) return;
     const auto path = std::move(*pending_font_path_);
     pending_font_path_.reset();
@@ -619,14 +629,14 @@ void App::apply_pending_font() {
         error_ = exception.what();
     }
 }
-void App::apply_ui_scale() {
+void Session::apply_ui_scale() {
     ui_scale_ = std::clamp(ui_scale_, minimum_ui_scale, maximum_ui_scale);
     auto& style = ImGui::GetStyle();
     style.ScaleAllSizes(ui_scale_ / applied_ui_scale);
     style.FontScaleMain = ui_scale_;
     applied_ui_scale = ui_scale_;
 }
-void App::appearance_dialog() {
+void Session::appearance_dialog() {
     if (show_appearance_) {
         ImGui::OpenPopup("Appearance");
         show_appearance_ = false;
@@ -686,8 +696,12 @@ void App::appearance_dialog() {
     if (ImGui::Button("Close")) ImGui::CloseCurrentPopup();
     ImGui::EndPopup();
 }
-void App::connection_dialog() {
-    if (show_connection_) { ImGui::OpenPopup("Connection settings"); show_connection_ = false; }
+void Session::connection_dialog() {
+    if (show_connection_) {
+        load_saved_connections();
+        ImGui::OpenPopup("Connection settings");
+        show_connection_ = false;
+    }
     const auto* viewport = ImGui::GetMainViewport();
     const auto& style = ImGui::GetStyle();
     const ImVec2 max_size{std::max(1.f, viewport->WorkSize.x - 32.f),
@@ -760,7 +774,7 @@ void App::connection_dialog() {
     ImGui::EndPopup();
 }
 
-void App::terminal_view() {
+void Session::terminal_view() {
     if (ImGui::SmallButton("Copy")) ImGui::SetClipboardText(selection_text().c_str());
     tooltip("Copy selection or visible terminal (Ctrl+Shift+C)");
     ImGui::SameLine();
@@ -845,7 +859,7 @@ void App::terminal_view() {
     ImGui::EndChild();
     ImGui::PopStyleColor();
 }
-std::string App::selection_text() const {
+std::string Session::selection_text() const {
     if (!selected_) return terminal_.visible_text(scroll_);
     std::string result;
     const int first = std::min(selection_start_, selection_end_);
@@ -860,7 +874,7 @@ std::string App::selection_text() const {
     }
     return result;
 }
-void App::terminal_input() {
+void Session::terminal_input() {
     auto& io = ImGui::GetIO();
     const bool shortcut = (io.KeyCtrl && io.KeyShift) || io.KeySuper;
     if (shortcut && ImGui::IsKeyPressed(ImGuiKey_C, false)) { ImGui::SetClipboardText(selection_text().c_str()); return; }
@@ -901,32 +915,32 @@ void App::terminal_input() {
     }
 }
 
-void App::refresh_local(const std::filesystem::path& path) {
+void Session::refresh_local(const std::filesystem::path& path) {
     if (!path.empty()) local_requested_path_ = path;
     else if (!local_listing_) local_requested_path_ = local_path_;
     local_listing_id_ = local_directory_.request(local_requested_path_);
     local_listing_ = true;
     set(local_input_, path_text(local_requested_path_));
 }
-void App::refresh_remote(const std::string& path) {
+void Session::refresh_remote(const std::string& path) {
     FileJob job{next_id_++, Operation::List, path};
     if (remote_.enqueue(job)) { listing_id_ = job.id; listing_ = true; }
     else error_ = "SFTP queue is full or disconnected";
 }
-void App::submit(FileJob job) {
+void Session::submit(FileJob job) {
     job.id = next_id_++;
     if (remote_.enqueue(job)) {
         if (job.operation == Operation::Upload || job.operation == Operation::Download) transfers_.emplace(job.id, Transfer{job});
     } else error_ = "SFTP queue is full or disconnected";
 }
-void App::files_view() {
+void Session::files_view() {
     if (ImGui::BeginTable("File panes", 2, ImGuiTableFlags_Resizable | ImGuiTableFlags_BordersInnerV)) {
         ImGui::TableNextRow(); ImGui::TableNextColumn(); file_pane(false);
         ImGui::TableNextColumn(); file_pane(true);
         ImGui::EndTable();
     }
 }
-void App::file_pane(bool remote) {
+void Session::file_pane(bool remote) {
     ImGui::PushID(remote ? "remote" : "local");
     auto& entries = remote ? remote_entries_ : local_entries_;
     auto& selection = remote ? remote_selected_ : local_selected_;
@@ -991,7 +1005,7 @@ void App::file_pane(bool remote) {
     ImGui::TextDisabled((remote ? listing_ : local_listing_) ? "Loading..." : "%zu items", entries.size());
     ImGui::PopID();
 }
-void App::transfer(bool upload) {
+void Session::transfer(bool upload) {
     const auto& selected = upload ? local_selected_ : remote_selected_;
     const auto& entries = upload ? local_entries_ : remote_entries_;
     const auto found = std::find_if(entries.begin(), entries.end(), [&](const FileEntry& entry) { return entry.name == selected; });
@@ -1005,7 +1019,7 @@ void App::transfer(bool upload) {
 #endif
     submit({0, upload ? Operation::Upload : Operation::Download, remote_join(remote_path_, selected), {}, local_path_ / utf8_path(selected)});
 }
-void App::file_action(Operation operation, bool remote) {
+void Session::file_action(Operation operation, bool remote) {
     const auto& selected = remote ? remote_selected_ : local_selected_;
     const auto& entries = remote ? remote_entries_ : local_entries_;
     const auto found = std::find_if(entries.begin(), entries.end(), [&](const FileEntry& entry) { return entry.name == selected; });
@@ -1017,7 +1031,7 @@ void App::file_action(Operation operation, bool remote) {
     action_remote_ = remote; action_open_ = true;
     set(action_name_, operation == Operation::Rename ? selected : "");
 }
-void App::transfer_view() {
+void Session::transfer_view() {
     ImGui::Separator();
     ImGui::TextUnformatted("TRANSFERS"); ImGui::SameLine();
     if (ImGui::SmallButton("Clear finished")) std::erase_if(transfers_, [](const auto& item) { return item.second.finished; });
@@ -1049,7 +1063,7 @@ void App::transfer_view() {
     }
     ImGui::EndTable();
 }
-void App::dialogs() {
+void Session::dialogs() {
     if (!host_prompts_.empty() && !ImGui::IsPopupOpen("Trust host key")) ImGui::OpenPopup("Trust host key");
     modal_layout(640);
     if (ImGui::BeginPopupModal("Trust host key", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
@@ -1118,4 +1132,81 @@ void App::dialogs() {
         ImGui::EndPopup();
     }
 }
+
+App::App(ImFont* terminal_font) : terminal_font_(terminal_font) {
+    add_session();
+}
+
+void App::add_session() {
+    const uint64_t id = ++next_tab_id_;
+    tabs_.push_back({id, std::make_unique<Session>(terminal_font_)});
+    select_tab_ = id;
+}
+
+void App::synchronize_appearance() {
+    auto& active = *tabs_[active_tab_].session;
+    terminal_font_ = active.terminal_font_;
+    for (auto& tab : tabs_) {
+        auto& session = *tab.session;
+        if (&session == &active) continue;
+        session.terminal_font_ = active.terminal_font_;
+        session.terminal_font_path_ = active.terminal_font_path_;
+        session.font_path_input_ = active.font_path_input_;
+        session.ui_scale_ = active.ui_scale_;
+        session.ui_scale_percent_ = active.ui_scale_percent_;
+    }
+}
+
+void App::draw() {
+    for (auto& tab : tabs_) tab.session->events();
+    const auto* viewport = ImGui::GetMainViewport();
+    ImGui::SetNextWindowPos(viewport->WorkPos);
+    ImGui::SetNextWindowSize(viewport->WorkSize);
+    ImGui::Begin("Mini Remote Client", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings);
+    std::optional<size_t> closed;
+    bool add = false;
+    if (ImGui::BeginTabBar("Connections", ImGuiTabBarFlags_Reorderable | ImGuiTabBarFlags_AutoSelectNewTabs)) {
+        for (size_t index = 0; index < tabs_.size(); ++index) {
+            auto& tab = tabs_[index];
+            const auto host = tab.session->host();
+            const std::string label = (host.empty() ? "New connection" : host) +
+                                      ((!tab.session->host_prompts_.empty() || !tab.session->overwrite_prompts_.empty()) ? " !" : "") +
+                                      "###connection-" + std::to_string(tab.id);
+            bool open = true;
+            const ImGuiTabItemFlags flags = select_tab_ == tab.id ? ImGuiTabItemFlags_SetSelected : 0;
+            if (ImGui::BeginTabItem(label.c_str(), &open, flags)) {
+                active_tab_ = index;
+                select_tab_ = 0;
+                ImGui::PushID(static_cast<int>(tab.id));
+                tab.session->draw();
+                ImGui::PopID();
+                ImGui::EndTabItem();
+            }
+            if (!open) closed = index;
+        }
+        add = ImGui::TabItemButton("+ New connection", ImGuiTabItemFlags_Trailing);
+        ImGui::EndTabBar();
+    }
+    synchronize_appearance();
+    ImGui::End();
+    if (closed) {
+        tabs_[*closed].session->disconnect();
+        tabs_.erase(tabs_.begin() + static_cast<std::ptrdiff_t>(*closed));
+        if (tabs_.empty()) add_session();
+        else if (*closed < active_tab_) --active_tab_;
+        else if (active_tab_ >= tabs_.size()) active_tab_ = tabs_.size() - 1;
+    }
+    if (add) add_session();
+}
+
+void App::apply_pending_font() {
+    tabs_[active_tab_].session->apply_pending_font();
+    synchronize_appearance();
+}
+bool App::connect() { return tabs_[active_tab_].session->connect(); }
+void App::disconnect() { tabs_[active_tab_].session->disconnect(); }
+bool App::connected() const { return tabs_[active_tab_].session->connected(); }
+std::string App::host() const { return tabs_[active_tab_].session->host(); }
+std::string App::username() const { return tabs_[active_tab_].session->username(); }
+std::string App::terminal_text() const { return tabs_[active_tab_].session->terminal_text(); }
 }
