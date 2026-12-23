@@ -122,7 +122,8 @@ directories and downloaded sources under `build/` are not source-controlled.
 
 ## Usage
 
-1. Open Connection and choose a server from Saved server, or enter its host,
+1. The app starts without opening a connection dialog. Open **Connection** or
+   **+ New connection** and choose a server from Saved server, or enter its host,
    port, user and authentication details. Choosing an entry fills those fields;
    entries are saved when Connect is clicked. Host, port, username, auth mode
    and key path are saved, but not passwords or passphrases. If no key path is
@@ -132,12 +133,13 @@ directories and downloaded sources under `build/` are not source-controlled.
    Use **+ New connection** to open another independent connection tab; switching
    tabs leaves other connections and transfers running. Close a tab with its
    close button to end that connection.
-   On Windows, choose **+ Local** then **PowerShell** or **WSL** to start an
-   independent local terminal tab. They require Windows 10 version 1809 or later; WSL additionally needs
-   an installed default distribution. WSL starts that distribution using
-   `wsl.exe`; configure the default distribution with Windows' WSL tools.
-   Closing a local tab ends its console session and Windows process tree;
-   processes deliberately detached inside WSL may continue.
+   On Windows, choose **+ Local**, then **PowerShell** or an entry under
+   **WSL distributions**. WSL requires an installed distribution. Local
+   terminals require Windows 10 version 1809 or later. Startup and shutdown
+   run in the background, and the status indicates when shell output is still
+   pending. Closing a local tab requests termination of its console session
+   and Windows process tree; processes deliberately detached inside WSL may
+   continue.
 2. Verify a new host's SHA-256 fingerprint independently before trusting it.
    The displayed fingerprint uses hexadecimal bytes, explicitly labeled as
    such, not OpenSSH's default base64 display.
@@ -225,8 +227,9 @@ ctest --preset system
 ```
 
 On Windows, `local_terminal_test` exercises real PowerShell input/output,
-Unicode, resizing, simultaneous sessions and exit. To additionally exercise an
-installed default WSL distribution, run `local_terminal_test.exe --wsl`.
+Unicode, resizing, simultaneous sessions and exit, and checks that slow local
+startup, resizing and shutdown do not block the UI. To exercise an installed
+WSL distribution, run `local_terminal_test.exe --wsl Ubuntu`.
 
 This needs Python 3, `sshd`, `ssh-keygen`, and a local user that OpenSSH allows
 to log in. It never changes `/etc/ssh` or the user's authorized keys. Tests

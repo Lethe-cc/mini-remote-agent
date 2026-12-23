@@ -188,6 +188,29 @@ void test_connection_dialog_layout(ImFont* font) {
         mrc::App app(font);
         auto frame = [&] { ImGui::NewFrame(); app.draw(); ImGui::Render(); };
         frame(); frame(); frame();
+        ImGuiTabBar* connections = nullptr;
+        auto& bars = ImGui::GetCurrentContext()->TabBars;
+        for (int index = 0; index < bars.GetMapSize(); ++index) {
+            auto* candidate = bars.TryGetMapData(index);
+            if (!candidate || candidate->CurrFrameVisible != ImGui::GetFrameCount()) continue;
+            for (auto& tab : candidate->Tabs)
+                if (std::string_view(ImGui::TabBarGetTabName(candidate, &tab)) == "+ New connection")
+                    connections = candidate;
+        }
+        if (!connections) throw std::runtime_error("Connection tab bar not found");
+        ImVec2 target{};
+        bool found = false;
+        for (auto& tab : connections->Tabs) {
+            if (std::string_view(ImGui::TabBarGetTabName(connections, &tab)) != "+ New connection") continue;
+            target = ImVec2(connections->BarRect.Min.x + tab.Offset + tab.Width * .5f,
+                            (connections->BarRect.Min.y + connections->BarRect.Max.y) * .5f);
+            found = true;
+            break;
+        }
+        if (!found) throw std::runtime_error("New connection button not found");
+        io.AddMousePosEvent(target.x, target.y);
+        frame(); io.AddMouseButtonEvent(0, true); frame(); io.AddMouseButtonEvent(0, false);
+        frame(); frame(); frame(); frame(); frame();
         auto* window = ImGui::FindWindowByName("Connection settings");
         if (!window || !window->Active) throw std::runtime_error("Connection dialog is not open");
         if (window->Flags & (ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoResize))
@@ -196,7 +219,9 @@ void test_connection_dialog_layout(ImFont* font) {
             throw std::runtime_error("Connection dialog exceeds viewport");
         if (std::abs(window->Pos.x + window->Size.x * .5f - display.x * .5f) > 2.f ||
             std::abs(window->Pos.y + window->Size.y * .5f - display.y * .5f) > 2.f)
-            throw std::runtime_error("Connection dialog is not initially centered");
+            throw std::runtime_error("Connection dialog is not initially centered: " +
+                                     std::to_string(window->Pos.x) + "," + std::to_string(window->Pos.y) +
+                                     " size " + std::to_string(window->Size.x) + "," + std::to_string(window->Size.y));
         if (window->ContentSize.x > window->InnerRect.GetWidth() + 1.f)
             throw std::runtime_error("Connection dialog content is horizontally clipped");
         if (resize) {
@@ -305,8 +330,9 @@ void test_terminal_context_menu(ImFont* font) {
     std::cout << "Terminal context menu copies and disables paste while disconnected\n";
 }
 
-void test_multiple_connection_tabs(ImFont* font) {
+void test_multiple_connection_tabs(ImFont* font, bool live_wsl = false) {
     const auto config_dir = mrc::config_directory();
+    std::filesystem::create_directories(config_dir);
     auto profile = [&](const char* host, const char* user) {
         std::ofstream file(config_dir / "connection.txt");
         file << std::quoted(std::string(host)) << " 22 "
@@ -343,12 +369,14 @@ void test_multiple_connection_tabs(ImFont* font) {
         throw std::runtime_error("Connection tab not found");
     };
     frame(); frame();
-    ImGui::ClosePopupToLevel(0, true);
-    frame(); frame();
+    if (!ImGui::GetCurrentContext()->OpenPopupStack.empty())
+        throw std::runtime_error("Connection dialog opened on startup");
     profile("second.example", "second");
     click(tab_position("+ New connection"));
     frame(); frame();
     if (app.host() != "second.example") throw std::runtime_error("New connection tab was not selected");
+    if (ImGui::GetCurrentContext()->OpenPopupStack.empty())
+        throw std::runtime_error("New connection did not open its connection dialog");
     ImGui::ClosePopupToLevel(0, true);
     frame(); frame();
     click(tab_position("first.example"));
@@ -377,11 +405,36 @@ void test_multiple_connection_tabs(ImFont* font) {
     if (context.OpenPopupStack.Size != 1 || !context.OpenPopupStack[0].Window)
         throw std::runtime_error("Local terminal menu did not open");
     const auto* popup = context.OpenPopupStack[0].Window;
+    io.AddMousePosEvent(popup->Pos.x + popup->Size.x * .5f,
+                        popup->Pos.y + ImGui::GetStyle().WindowPadding.y + ImGui::GetTextLineHeightWithSpacing() * 1.5f);
+    for (int i = 0; i < 50 && context.OpenPopupStack.Size < 2; ++i) frame();
+    if (context.OpenPopupStack.Size < 2 || !context.OpenPopupStack[1].Window)
+        throw std::runtime_error("Second local menu item must open the WSL distribution list");
     click(ImVec2(popup->Pos.x + popup->Size.x * .5f,
                  popup->Pos.y + ImGui::GetStyle().WindowPadding.y + ImGui::GetTextLineHeightWithSpacing() * .5f));
     frame(); frame();
     if (app.host() != "PowerShell" || !app.connected())
         throw std::runtime_error("PowerShell tab did not start");
+    if (live_wsl) {
+        ImGuiWindow* screen = nullptr;
+        for (auto* window : context.Windows)
+            if (window->Active && std::string_view(window->Name).find("Terminal screen") != std::string_view::npos)
+                screen = window;
+        if (!screen) throw std::runtime_error("PowerShell terminal screen not found");
+        click(ImVec2(screen->DC.CursorStartPos.x + 10.f, screen->DC.CursorStartPos.y + 10.f));
+        io.AddInputCharactersUTF8("Write-Output ('GUI' + '-PS-OK')");
+        frame();
+        io.AddKeyEvent(ImGuiKey_Enter, true); frame();
+        io.AddKeyEvent(ImGuiKey_Enter, false); frame();
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+        while (std::chrono::steady_clock::now() < deadline && app.terminal_text().find("GUI-PS-OK") == std::string::npos) {
+            frame();
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        if (app.terminal_text().find("GUI-PS-OK") == std::string::npos)
+            throw std::runtime_error("PowerShell UI did not receive shell output: " + app.terminal_text());
+        std::cout << "PowerShell UI shell command received output\n" << std::flush;
+    }
     auto& bars = context.TabBars;
     for (int index = 0; index < bars.GetMapSize(); ++index) {
         auto* bar = bars.TryGetMapData(index);
@@ -394,7 +447,96 @@ void test_multiple_connection_tabs(ImFont* font) {
     frame();
     if (app.host() != "first.example")
         throw std::runtime_error("Closing local terminal affected SSH tab");
+    if (live_wsl) {
+        const auto catalog = mrc::installed_wsl_distributions();
+        if (catalog.names.empty()) throw std::runtime_error("No installed WSL distributions for the live test");
+        const auto ubuntu = std::find(catalog.names.begin(), catalog.names.end(), "Ubuntu");
+        const auto chosen = ubuntu != catalog.names.end() ? ubuntu : catalog.names.begin();
+        {
+            click(tab_position("+ Local"));
+            if (context.OpenPopupStack.Size != 1 || !context.OpenPopupStack[0].Window)
+                throw std::runtime_error("Local menu did not reopen");
+            popup = context.OpenPopupStack[0].Window;
+            const ImVec2 menu_pos{popup->Pos.x + popup->Size.x * .5f,
+                popup->Pos.y + ImGui::GetStyle().WindowPadding.y + ImGui::GetTextLineHeightWithSpacing() * 1.5f};
+            io.AddMousePosEvent(menu_pos.x, menu_pos.y);
+            for (int i = 0; i < 50 && context.OpenPopupStack.Size < 2; ++i) {
+                frame();
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            }
+            if (context.OpenPopupStack.Size < 2 || !context.OpenPopupStack[1].Window)
+                throw std::runtime_error("WSL distribution submenu did not open");
+            const auto* submenu = context.OpenPopupStack[1].Window;
+            const auto position = std::distance(catalog.names.begin(), chosen);
+            click(ImVec2(submenu->Pos.x + submenu->Size.x * .5f,
+                         submenu->Pos.y + ImGui::GetStyle().WindowPadding.y +
+                         ImGui::GetTextLineHeightWithSpacing() * (static_cast<float>(position) + .5f)));
+            frame(); frame();
+            const std::string label = "WSL: " + *chosen;
+            if (app.host() != label) throw std::runtime_error("Chosen WSL distribution did not open");
+            ImGuiWindow* screen = nullptr;
+            for (auto* window : context.Windows)
+                if (window->Active && std::string_view(window->Name).find("Terminal screen") != std::string_view::npos)
+                    screen = window;
+            if (!screen) throw std::runtime_error("Chosen WSL terminal screen not found");
+            click(ImVec2(screen->DC.CursorStartPos.x + 10.f, screen->DC.CursorStartPos.y + 10.f));
+            io.AddInputCharactersUTF8("printf 'UI-DISTRO=%s\\n' \"$WSL_DISTRO_NAME\"");
+            frame();
+            io.AddKeyEvent(ImGuiKey_Enter, true); frame();
+            io.AddKeyEvent(ImGuiKey_Enter, false); frame();
+            const auto distro_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+            while (std::chrono::steady_clock::now() < distro_deadline &&
+                   app.terminal_text().find("UI-DISTRO=" + *chosen) == std::string::npos) {
+                frame();
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            }
+            if (app.terminal_text().find("UI-DISTRO=" + *chosen) == std::string::npos)
+                throw std::runtime_error("Selected WSL did not report its distribution: " + app.terminal_text());
+            click(tab_position(label.c_str(), true));
+            std::cout << "WSL distribution menu launched " << *chosen << '\n' << std::flush;
+        }
+    }
+#else
+    (void)live_wsl;
 #endif
+    click(tab_position("first.example", true));
+    frame(); frame();
+    if (!ImGui::GetCurrentContext()->OpenPopupStack.empty() || !app.host().empty())
+        throw std::runtime_error("Closing the last tab unexpectedly opened a connection dialog");
+#ifdef _WIN32
+    click(tab_position("+ Local"));
+    if (context.OpenPopupStack.Size != 1 || !context.OpenPopupStack[0].Window)
+        throw std::runtime_error("Local menu unavailable in empty state");
+    popup = context.OpenPopupStack[0].Window;
+    click(ImVec2(popup->Pos.x + popup->Size.x * .5f,
+                 popup->Pos.y + ImGui::GetStyle().WindowPadding.y + ImGui::GetTextLineHeightWithSpacing() * .5f));
+    frame(); frame();
+    if (app.host() != "PowerShell" || !app.connected() || !context.OpenPopupStack.empty())
+        throw std::runtime_error("Local session could not be opened from empty state");
+    click(tab_position("PowerShell", true));
+    frame(); frame();
+#endif
+    click(tab_position("+ New connection"));
+    frame(); frame();
+    if (ImGui::GetCurrentContext()->OpenPopupStack.empty())
+        throw std::runtime_error("Cannot create an SSH session from empty state");
+    app.disconnect();
+    frame(); frame();
+    if (!ImGui::GetCurrentContext()->OpenPopupStack.empty())
+        throw std::runtime_error("Disconnect left the connection dialog open");
+    const auto* bar = connections();
+    const auto* main_window = ImGui::FindWindowByName("Mini Remote Client");
+    if (!main_window) throw std::runtime_error("Main window not found");
+    const auto& style = ImGui::GetStyle();
+    const float x = main_window->WorkRect.Min.x + ImGui::CalcTextSize("Mini Remote Client").x +
+                    style.ItemSpacing.x + ImGui::CalcTextSize("/ No connection").x + style.ItemSpacing.x +
+                    (ImGui::CalcTextSize("Connection").x + style.FramePadding.x * 2.f) * .5f;
+    const float y = bar->BarRect.Max.y + style.ItemSpacing.y + ImGui::GetFrameHeight() * .5f;
+    click(ImVec2(x, y));
+    if (ImGui::GetCurrentContext()->OpenPopupStack.empty())
+        throw std::runtime_error("Connection button did not reopen the dialog after disconnect");
+    ImGui::ClosePopupToLevel(0, true);
+    frame();
     std::cout << "Connection tabs preserve independent identities and disconnect independently\n";
 }
 
@@ -455,8 +597,6 @@ void test_live_connection_tabs(ImFont* font, int first_port, int second_port,
                    "Live terminal did not echo input");
     };
     frame(); frame();
-    ImGui::ClosePopupToLevel(0, true);
-    frame();
     if (!app.connect()) throw std::runtime_error("First tab rejected connection");
     wait_until([&] { return app.connected(); }, "First tab did not connect");
     send_marker("FIRST_TAB");
@@ -681,6 +821,13 @@ int main(int argc, char** argv) {
     io.DeltaTime = 1.0f / 60;
     auto* font = io.Fonts->AddFontDefault();
     io.Fonts->Build();
+    if (argc == 2 && std::string_view(argv[1]) == "--live-wsl") {
+        int live_result = 0;
+        try { test_multiple_connection_tabs(font, true); }
+        catch (const std::exception& error) { std::cerr << error.what() << '\n'; live_result = 1; }
+        ImGui::DestroyContext();
+        return live_result;
+    }
     if (argc == 6 && std::string_view(argv[1]) == "--live-tabs") {
         int live_result = 0;
         try {

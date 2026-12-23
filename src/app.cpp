@@ -294,8 +294,9 @@ void LocalDirectory::worker(std::stop_token stop) {
     }
 }
 
-Session::Session(ImFont* terminal_font, std::optional<LocalShell> local_shell)
-    : local_shell_(local_shell), terminal_font_(terminal_font), config_dir_(config_directory()) {
+Session::Session(ImFont* terminal_font, std::optional<LocalShell> local_shell, std::string distribution)
+    : local_shell_(local_shell), local_distribution_(std::move(distribution)),
+      terminal_font_(terminal_font), config_dir_(config_directory()) {
     const auto appearance = load_appearance_settings(config_dir_);
     terminal_font_path_ = appearance.terminal_font_path;
     if (const char* override = std::getenv("MRC_FONT"); override && *override)
@@ -315,9 +316,10 @@ Session::Session(ImFont* terminal_font, std::optional<LocalShell> local_shell)
     }
     refresh_local();
     if (local_shell_) {
-        show_connection_ = false;
-        terminal_connected_ = local_terminal_.start(*local_shell_, terminal_.rows(), terminal_.columns(), error_);
-        terminal_status_ = terminal_connected_ ? "Running" : "Failed to start";
+        local_started_ = std::chrono::steady_clock::now();
+        local_terminal_ = std::make_unique<AsyncLocalTerminal>(*local_shell_, terminal_.rows(), terminal_.columns(), local_distribution_);
+        terminal_connected_ = true;
+        terminal_status_ = "Starting...";
     }
 }
 void Session::load_profile() {
@@ -415,11 +417,12 @@ bool Session::connect() {
 }
 void Session::disconnect() {
     if (local_shell_) {
-        local_terminal_.stop();
+        local_terminal_->stop();
         terminal_connected_ = false;
         terminal_status_ = "Disconnected";
         return;
     }
+    show_connection_ = false;
     remote_.disconnect();
     terminal_connected_ = false; files_connected_ = false;
     terminal_status_ = "Disconnected"; files_status_ = "Disconnected";
@@ -465,18 +468,33 @@ void Session::forget_identity() {
 }
 void Session::events() {
     if (local_shell_) {
-        terminal_.feed(local_terminal_.take_output());
-        if (auto io_error = local_terminal_.take_error(); !io_error.empty()) error_ = std::move(io_error);
-        if (terminal_connected_ && !local_terminal_.running()) {
-            terminal_connected_ = false;
-            const auto code = local_terminal_.exit_code();
-            terminal_status_ = code ? "Exited (" + std::to_string(*code) + ")" : "Exited";
-            if (code && *code != 0)
-                error_ = host() + " exited with code " + std::to_string(*code) +
-                         ". Check its terminal output and installation.";
+        auto output = local_terminal_->take_output();
+        if (!output.empty()) {
+            terminal_.feed(output);
+            if (!local_output_visible_)
+                local_output_visible_ = terminal_.visible_text().find_first_not_of(" \n\r\t") != std::string::npos;
         }
-        auto output = terminal_.take_output();
-        if (!output.empty() && terminal_connected_ && !local_terminal_.send(std::move(output)))
+        const auto snapshot = local_terminal_->take_snapshot();
+        if (!snapshot.error.empty()) error_ = snapshot.error;
+        const auto elapsed = std::chrono::steady_clock::now() - local_started_;
+        if (snapshot.state == LocalTerminalState::Starting || snapshot.state == LocalTerminalState::Running) {
+            terminal_connected_ = true;
+            terminal_status_ = local_output_visible_ ? "Running" :
+                (elapsed >= std::chrono::seconds(10) ? "Still waiting for shell output; check the shell installation" : "Starting; waiting for shell output...");
+        } else {
+            const bool was_connected = terminal_connected_;
+            terminal_connected_ = false;
+            if (snapshot.state == LocalTerminalState::Failed) terminal_status_ = "Failed to start";
+            else if (snapshot.state == LocalTerminalState::Exited) {
+                terminal_status_ = snapshot.exit_code ? "Exited (" + std::to_string(*snapshot.exit_code) + ")" : "Exited";
+                if (was_connected && snapshot.exit_code && *snapshot.exit_code != 0)
+                    error_ = host() + " exited with code " + std::to_string(*snapshot.exit_code) +
+                             ". Check its terminal output and installation" +
+                             (*local_shell_ == LocalShell::Wsl ? " or distribution name." : ".");
+            }
+        }
+        auto input = terminal_.take_output();
+        if (!input.empty() && terminal_connected_ && !local_terminal_->send(std::move(input)))
             error_ = "Local terminal input queue is full or unavailable";
         return;
     }
@@ -709,6 +727,7 @@ void Session::appearance_dialog() {
 void Session::connection_dialog() {
     if (show_connection_) {
         load_saved_connections();
+        close_settings_dialog_ = false;
         ImGui::OpenPopup("Connection settings");
         show_connection_ = false;
     }
@@ -806,7 +825,7 @@ void Session::terminal_view() {
     if (rows != terminal_.rows() || columns != terminal_.columns()) {
         terminal_.resize(rows, columns);
         if (local_shell_) {
-            if (terminal_connected_) local_terminal_.resize(rows, columns, error_);
+            if (terminal_connected_) local_terminal_->resize(rows, columns);
         } else remote_.resize(rows, columns);
         selected_ = false;
     }
@@ -1147,13 +1166,44 @@ void Session::dialogs() {
     }
 }
 
-App::App(ImFont* terminal_font) : terminal_font_(terminal_font) {
+struct App::WslCatalog {
+    std::mutex mutex;
+    bool loading{};
+    WslDistributions result;
+};
+
+App::App(ImFont* terminal_font) : wsl_catalog_(std::make_shared<WslCatalog>()), terminal_font_(terminal_font) {
     add_session();
 }
 
-void App::add_session(std::optional<LocalShell> local_shell) {
+void App::refresh_wsl_distributions() {
+    const auto catalog = wsl_catalog_;
+    {
+        std::lock_guard lock(catalog->mutex);
+        if (catalog->loading) return;
+        catalog->loading = true;
+        catalog->result = {};
+    }
+    try {
+        std::thread([catalog] {
+            WslDistributions result;
+            try { result = installed_wsl_distributions(); }
+            catch (const std::exception& exception) { result.error = exception.what(); }
+            std::lock_guard lock(catalog->mutex);
+            catalog->result = std::move(result);
+            catalog->loading = false;
+        }).detach();
+    } catch (const std::exception& exception) {
+        std::lock_guard lock(catalog->mutex);
+        catalog->loading = false;
+        catalog->result.error = std::string("Cannot list WSL distributions: ") + exception.what();
+    }
+}
+
+void App::add_session(std::optional<LocalShell> local_shell, std::string distribution, bool open_connection) {
     const uint64_t id = ++next_tab_id_;
-    tabs_.push_back({id, std::make_unique<Session>(terminal_font_, local_shell)});
+    tabs_.push_back({id, std::make_unique<Session>(terminal_font_, local_shell, std::move(distribution))});
+    if (open_connection && !local_shell) tabs_.back().session->show_connection_ = true;
     select_tab_ = id;
 }
 
@@ -1180,6 +1230,7 @@ void App::draw() {
     std::optional<size_t> closed;
     bool add = false;
     std::optional<LocalShell> add_local;
+    std::string distribution;
     if (ImGui::BeginTabBar("Connections", ImGuiTabBarFlags_Reorderable | ImGuiTabBarFlags_AutoSelectNewTabs)) {
         for (size_t index = 0; index < tabs_.size(); ++index) {
             auto& tab = tabs_[index];
@@ -1201,10 +1252,32 @@ void App::draw() {
         }
         add = ImGui::TabItemButton("+ New connection", ImGuiTabItemFlags_Trailing);
 #ifdef _WIN32
-        if (ImGui::TabItemButton("+ Local", ImGuiTabItemFlags_Trailing)) ImGui::OpenPopup("Local terminals");
+        if (ImGui::TabItemButton("+ Local", ImGuiTabItemFlags_Trailing)) {
+            refresh_wsl_distributions();
+            ImGui::OpenPopup("Local terminals");
+        }
         if (ImGui::BeginPopup("Local terminals")) {
             if (ImGui::MenuItem("PowerShell")) add_local = LocalShell::PowerShell;
-            if (ImGui::MenuItem("WSL")) add_local = LocalShell::Wsl;
+            if (ImGui::BeginMenu("WSL distributions")) {
+                WslDistributions options;
+                bool loading = false;
+                {
+                    std::lock_guard lock(wsl_catalog_->mutex);
+                    options = wsl_catalog_->result;
+                    loading = wsl_catalog_->loading;
+                }
+                if (loading) ImGui::TextDisabled("Loading...");
+                else {
+                    if (options.names.empty()) ImGui::TextDisabled("No registered distributions found");
+                    if (!options.error.empty()) ImGui::TextWrapped("%s", options.error.c_str());
+                    for (const auto& name : options.names) {
+                        ImGui::PushID(name.c_str());
+                        if (ImGui::MenuItem(name.c_str())) { add_local = LocalShell::Wsl; distribution = name; }
+                        ImGui::PopID();
+                    }
+                }
+                ImGui::EndMenu();
+            }
             ImGui::EndPopup();
         }
 #endif
@@ -1219,8 +1292,8 @@ void App::draw() {
         else if (*closed < active_tab_) --active_tab_;
         else if (active_tab_ >= tabs_.size()) active_tab_ = tabs_.size() - 1;
     }
-    if (add) add_session();
-    if (add_local) add_session(add_local);
+    if (add) add_session(std::nullopt, {}, true);
+    if (add_local) add_session(add_local, std::move(distribution));
 }
 
 void App::apply_pending_font() {

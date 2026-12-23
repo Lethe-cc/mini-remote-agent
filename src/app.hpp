@@ -54,7 +54,8 @@ private:
 
 class Session {
 public:
-    explicit Session(ImFont* terminal_font, std::optional<LocalShell> local_shell = std::nullopt);
+    explicit Session(ImFont* terminal_font, std::optional<LocalShell> local_shell = std::nullopt,
+                     std::string distribution = {});
     void draw();
     void apply_pending_font();
     // Connection lifecycle, shared by the dialog buttons and the remote event
@@ -62,7 +63,10 @@ public:
     bool connect();
     void disconnect();
     bool connected() const { return terminal_connected_ || files_connected_; }
-    std::string host() const { return local_shell_ ? (*local_shell_ == LocalShell::PowerShell ? "PowerShell" : "WSL") : host_.data(); }
+    std::string host() const {
+        return local_shell_ ? (*local_shell_ == LocalShell::PowerShell ? "PowerShell" :
+               (local_distribution_.empty() ? "WSL" : "WSL: " + local_distribution_)) : host_.data();
+    }
     std::string username() const { return username_.data(); }
     std::string terminal_text() const { return terminal_.visible_text(scroll_); }
 private:
@@ -108,8 +112,11 @@ private:
     std::string selection_text() const;
     LocalDirectory local_directory_;
     Remote remote_;
-    LocalTerminal local_terminal_;
+    std::unique_ptr<AsyncLocalTerminal> local_terminal_;
     std::optional<LocalShell> local_shell_;
+    std::string local_distribution_;
+    std::chrono::steady_clock::time_point local_started_;
+    bool local_output_visible_{};
     Terminal terminal_;
     ImFont* terminal_font_;
     std::filesystem::path config_dir_;
@@ -128,7 +135,7 @@ private:
     std::array<char, 4096> key_{};
     int port_{22};
     int authentication_{};
-    bool show_connection_{true};
+    bool show_connection_{};
     bool show_appearance_{};
     bool close_settings_dialog_{};
     bool terminal_connected_{};
@@ -179,7 +186,11 @@ private:
         uint64_t id;
         std::unique_ptr<Session> session;
     };
-    void add_session(std::optional<LocalShell> local_shell = std::nullopt);
+    void add_session(std::optional<LocalShell> local_shell = std::nullopt, std::string distribution = {},
+                     bool open_connection = false);
+    void refresh_wsl_distributions();
+    struct WslCatalog;
+    std::shared_ptr<WslCatalog> wsl_catalog_;
     void synchronize_appearance();
     std::vector<Tab> tabs_;
     size_t active_tab_{};
