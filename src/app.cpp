@@ -112,39 +112,6 @@ std::filesystem::path default_private_key_path() {
     return {};
 }
 
-std::vector<std::pair<std::string, std::filesystem::path>> terminal_font_options() {
-    std::vector<std::pair<std::string, std::filesystem::path>> options;
-#ifdef _WIN32
-    const char* windows = std::getenv("WINDIR");
-    const auto directory = std::filesystem::path(windows && *windows ? windows : "C:/Windows") / "Fonts";
-    const std::pair<const char*, const char*> candidates[] = {
-        {"Consolas", "consola.ttf"},
-        {"Cascadia Mono", "CascadiaMono.ttf"},
-        {"Cascadia Code", "CascadiaCode.ttf"},
-        {"Courier New", "cour.ttf"},
-        {"Lucida Console", "lucon.ttf"}
-    };
-#elif defined(__APPLE__)
-    const std::pair<const char*, const char*> candidates[] = {
-        {"Menlo", "/System/Library/Fonts/Menlo.ttc"},
-        {"Monaco", "/System/Library/Fonts/Monaco.ttf"}
-    };
-    const auto directory = std::filesystem::path{};
-#else
-    const std::pair<const char*, const char*> candidates[] = {
-        {"DejaVu Sans Mono", "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf"},
-        {"Liberation Mono", "/usr/share/fonts/truetype/liberation2/LiberationMono-Regular.ttf"}
-    };
-    const auto directory = std::filesystem::path{};
-#endif
-    for (const auto& [name, file] : candidates) {
-        const auto path = directory.empty() ? std::filesystem::path(file) : directory / file;
-        std::error_code ignored;
-        if (std::filesystem::is_regular_file(path, ignored))
-            options.emplace_back(name, path);
-    }
-    return options;
-}
 }
 
 AppearanceSettings load_appearance_settings(const std::filesystem::path& config_dir) {
@@ -327,7 +294,8 @@ void LocalDirectory::worker(std::stop_token stop) {
     }
 }
 
-Session::Session(ImFont* terminal_font) : terminal_font_(terminal_font), config_dir_(config_directory()) {
+Session::Session(ImFont* terminal_font, std::optional<LocalShell> local_shell)
+    : local_shell_(local_shell), terminal_font_(terminal_font), config_dir_(config_directory()) {
     const auto appearance = load_appearance_settings(config_dir_);
     terminal_font_path_ = appearance.terminal_font_path;
     if (const char* override = std::getenv("MRC_FONT"); override && *override)
@@ -346,6 +314,11 @@ Session::Session(ImFont* terminal_font) : terminal_font_(terminal_font), config_
         if (!key.empty()) set(key_, path_text(key));
     }
     refresh_local();
+    if (local_shell_) {
+        show_connection_ = false;
+        terminal_connected_ = local_terminal_.start(*local_shell_, terminal_.rows(), terminal_.columns(), error_);
+        terminal_status_ = terminal_connected_ ? "Running" : "Failed to start";
+    }
 }
 void Session::load_profile() {
     std::ifstream stream(config_dir_ / "connection.txt");
@@ -441,6 +414,12 @@ bool Session::connect() {
     }
 }
 void Session::disconnect() {
+    if (local_shell_) {
+        local_terminal_.stop();
+        terminal_connected_ = false;
+        terminal_status_ = "Disconnected";
+        return;
+    }
     remote_.disconnect();
     terminal_connected_ = false; files_connected_ = false;
     terminal_status_ = "Disconnected"; files_status_ = "Disconnected";
@@ -485,6 +464,22 @@ void Session::forget_identity() {
     }
 }
 void Session::events() {
+    if (local_shell_) {
+        terminal_.feed(local_terminal_.take_output());
+        if (auto io_error = local_terminal_.take_error(); !io_error.empty()) error_ = std::move(io_error);
+        if (terminal_connected_ && !local_terminal_.running()) {
+            terminal_connected_ = false;
+            const auto code = local_terminal_.exit_code();
+            terminal_status_ = code ? "Exited (" + std::to_string(*code) + ")" : "Exited";
+            if (code && *code != 0)
+                error_ = host() + " exited with code " + std::to_string(*code) +
+                         ". Check its terminal output and installation.";
+        }
+        auto output = terminal_.take_output();
+        if (!output.empty() && terminal_connected_ && !local_terminal_.send(std::move(output)))
+            error_ = "Local terminal input queue is full or unavailable";
+        return;
+    }
     if (auto result = local_directory_.poll(); result && result->id == local_listing_id_) {
         local_listing_ = false;
         if (result->error.empty()) {
@@ -562,27 +557,30 @@ void Session::draw() {
             ImGui::SameLine();
     };
     ImGui::TextUnformatted("Mini Remote Client");
-    const std::string host_label = std::string("/ ") + (host_[0] ? host_.data() : "No connection");
+    const std::string host_label = std::string("/ ") + (local_shell_ ? host() : (host_[0] ? host_.data() : "No connection"));
     same_line_if_fits(ImGui::CalcTextSize(host_label.c_str()).x);
     ImGui::TextDisabled("%s", host_label.c_str());
-    same_line_if_fits(ImGui::CalcTextSize("Connection").x + ImGui::GetStyle().FramePadding.x * 2);
-    if (ImGui::Button("Connection")) show_connection_ = true;
+    if (!local_shell_) {
+        same_line_if_fits(ImGui::CalcTextSize("Connection").x + ImGui::GetStyle().FramePadding.x * 2);
+        if (ImGui::Button("Connection")) show_connection_ = true;
+    }
     same_line_if_fits(ImGui::CalcTextSize("Disconnect").x + ImGui::GetStyle().FramePadding.x * 2);
-    ImGui::BeginDisabled(!remote_.running());
+    ImGui::BeginDisabled(local_shell_ ? !terminal_connected_ : !remote_.running());
     if (ImGui::Button("Disconnect")) disconnect();
     ImGui::EndDisabled();
     same_line_if_fits(ImGui::CalcTextSize("Appearance").x + ImGui::GetStyle().FramePadding.x * 2);
     if (ImGui::Button("Appearance")) show_appearance_ = true;
-    const std::string status = "SSH: " + terminal_status_ + "   SFTP: " + files_status_;
+    const std::string status = local_shell_ ? "Local: " + terminal_status_ :
+                               "SSH: " + terminal_status_ + "   SFTP: " + files_status_;
     same_line_if_fits(ImGui::CalcTextSize(status.c_str()).x);
     ImGui::TextColored(terminal_connected_ ? ImVec4(0.08f, 0.45f, 0.34f, 1) : ImVec4(0.45f, 0.46f, 0.46f, 1),
-        "SSH: %s   SFTP: %s", terminal_status_.c_str(), files_status_.c_str());
+        "%s", status.c_str());
     ImGui::Separator();
     const float queue_height = transfers_.empty() ? 0 : std::min(170.0f, ImGui::GetContentRegionAvail().y * 0.3f);
     ImGui::BeginChild("Workspace", ImVec2(0, -queue_height - (error_.empty() ? 0 : 44)), false);
     if (ImGui::BeginTabBar("Views")) {
         if (ImGui::BeginTabItem("Terminal")) { terminal_view(); ImGui::EndTabItem(); }
-        if (ImGui::BeginTabItem("Files")) { files_view(); ImGui::EndTabItem(); }
+        if (!local_shell_ && ImGui::BeginTabItem("Files")) { files_view(); ImGui::EndTabItem(); }
         ImGui::EndTabBar();
     }
     ImGui::EndChild();
@@ -593,13 +591,16 @@ void Session::draw() {
     }
     if (!transfers_.empty()) transfer_view();
     appearance_dialog();
-    connection_dialog();
-    dialogs();
+    if (!local_shell_) { connection_dialog(); dialogs(); }
 }
 bool Session::apply_terminal_font(const std::string& path) {
     try {
         if (!path.empty() && !std::filesystem::is_regular_file(utf8_path(path))) {
             error_ = "Terminal font file does not exist";
+            return false;
+        }
+        if (!path.empty() && !supported_terminal_font(utf8_path(path))) {
+            error_ = "Unsupported or invalid terminal font file";
             return false;
         }
         pending_font_path_ = path;
@@ -649,13 +650,21 @@ void Session::appearance_dialog() {
         : path_text(utf8_path(terminal_font_path_).filename());
     std::optional<std::string> selected_font;
     if (ImGui::BeginCombo("Terminal font", current_font.c_str())) {
+        if (ImGui::IsWindowAppearing()) font_options_ = terminal_font_options();
+        ImGui::SetNextItemWidth(-1);
+        ImGui::InputTextWithHint("##font-filter", "Filter fonts", font_filter_.data(), font_filter_.size());
         if (ImGui::Selectable("System default", terminal_font_path_.empty()))
             selected_font = std::string{};
-        for (const auto& [name, path] : terminal_font_options()) {
+        for (const auto& [name, path] : font_options_.fonts) {
             const auto saved_path = path_text(path);
+            if (font_filter_[0] && !contains_ci(name, font_filter_.data()) &&
+                !contains_ci(path_text(path.filename()), font_filter_.data())) continue;
+            ImGui::PushID(saved_path.c_str());
             if (ImGui::Selectable(name.c_str(), terminal_font_path_ == saved_path))
                 selected_font = saved_path;
+            ImGui::PopID();
         }
+        if (!font_options_.warning.empty()) ImGui::TextWrapped("%s", font_options_.warning.c_str());
         ImGui::EndCombo();
     }
     if (selected_font) {
@@ -665,6 +674,7 @@ void Session::appearance_dialog() {
     ImGui::InputText("Font file", font_path_input_.data(), font_path_input_.size());
     ImGui::TextDisabled("Use a monospace font to keep terminal columns aligned.");
     if (ImGui::Button("Apply font file")) apply_terminal_font(font_path_input_.data());
+    if (!error_.empty()) ImGui::TextWrapped("%s", error_.c_str());
     if (const char* override = std::getenv("MRC_FONT"); override && *override)
         ImGui::TextWrapped("MRC_FONT overrides the saved font when the app starts.");
 
@@ -794,7 +804,11 @@ void Session::terminal_view() {
     const int rows = std::clamp(static_cast<int>(available.y / cell_size.y), 2, 300);
     const int columns = std::clamp(static_cast<int>(available.x / cell_size.x), 2, 500);
     if (rows != terminal_.rows() || columns != terminal_.columns()) {
-        terminal_.resize(rows, columns); remote_.resize(rows, columns); selected_ = false;
+        terminal_.resize(rows, columns);
+        if (local_shell_) {
+            if (terminal_connected_) local_terminal_.resize(rows, columns, error_);
+        } else remote_.resize(rows, columns);
+        selected_ = false;
     }
     const auto origin = ImGui::GetCursorScreenPos();
     ImGui::InvisibleButton("Terminal input", ImVec2(std::max(1.f, available.x), std::max(1.f, available.y)));
@@ -1137,9 +1151,9 @@ App::App(ImFont* terminal_font) : terminal_font_(terminal_font) {
     add_session();
 }
 
-void App::add_session() {
+void App::add_session(std::optional<LocalShell> local_shell) {
     const uint64_t id = ++next_tab_id_;
-    tabs_.push_back({id, std::make_unique<Session>(terminal_font_)});
+    tabs_.push_back({id, std::make_unique<Session>(terminal_font_, local_shell)});
     select_tab_ = id;
 }
 
@@ -1165,6 +1179,7 @@ void App::draw() {
     ImGui::Begin("Mini Remote Client", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings);
     std::optional<size_t> closed;
     bool add = false;
+    std::optional<LocalShell> add_local;
     if (ImGui::BeginTabBar("Connections", ImGuiTabBarFlags_Reorderable | ImGuiTabBarFlags_AutoSelectNewTabs)) {
         for (size_t index = 0; index < tabs_.size(); ++index) {
             auto& tab = tabs_[index];
@@ -1185,6 +1200,14 @@ void App::draw() {
             if (!open) closed = index;
         }
         add = ImGui::TabItemButton("+ New connection", ImGuiTabItemFlags_Trailing);
+#ifdef _WIN32
+        if (ImGui::TabItemButton("+ Local", ImGuiTabItemFlags_Trailing)) ImGui::OpenPopup("Local terminals");
+        if (ImGui::BeginPopup("Local terminals")) {
+            if (ImGui::MenuItem("PowerShell")) add_local = LocalShell::PowerShell;
+            if (ImGui::MenuItem("WSL")) add_local = LocalShell::Wsl;
+            ImGui::EndPopup();
+        }
+#endif
         ImGui::EndTabBar();
     }
     synchronize_appearance();
@@ -1197,6 +1220,7 @@ void App::draw() {
         else if (active_tab_ >= tabs_.size()) active_tab_ = tabs_.size() - 1;
     }
     if (add) add_session();
+    if (add_local) add_session(add_local);
 }
 
 void App::apply_pending_font() {

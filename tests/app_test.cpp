@@ -1,7 +1,9 @@
 #include "app.hpp"
 #include <imgui_internal.h>
 #include <GLFW/glfw3.h>
+#include <algorithm>
 #include <cmath>
+#include <cwctype>
 #if __has_include(<backends/imgui_impl_opengl3.h>)
 #include <backends/imgui_impl_opengl3.h>
 #else
@@ -12,6 +14,7 @@
 #include <iomanip>
 #include <iostream>
 #include <random>
+#include <set>
 #include <stdexcept>
 
 namespace {
@@ -89,6 +92,63 @@ void test_appearance_settings_round_trip() {
         throw std::runtime_error("Out-of-range appearance scale was not clamped");
     std::cout << "Appearance settings persist the selected font and UI scale\n";
 }
+
+#ifdef _WIN32
+void test_windows_font_catalog() {
+    struct Fixture {
+        std::filesystem::path dir = std::filesystem::temp_directory_path() /
+            ("mrc-fonts-" + std::to_string(std::random_device{}()));
+        std::string previous{[] { const char* value = std::getenv("LOCALAPPDATA"); return value ? value : ""; }()};
+        ~Fixture() {
+            if (previous.empty()) unset_environment_variable("LOCALAPPDATA");
+            else set_environment_variable("LOCALAPPDATA", previous.c_str());
+            std::error_code ignored; std::filesystem::remove_all(dir, ignored);
+        }
+    } fixture;
+    const auto system = mrc::terminal_font_options();
+    const auto source = std::find_if(system.fonts.begin(), system.fonts.end(), [](const auto& font) {
+        return font.path.extension() == L".ttf" || font.path.extension() == L".TTF";
+    });
+    if (source == system.fonts.end()) throw std::runtime_error("No supported Windows TrueType font found");
+    const auto directory = fixture.dir / "Microsoft" / "Windows" / "Fonts";
+    std::filesystem::create_directories(directory);
+    const auto unicode_font = directory / L"terminal-\u6d4b\u8bd5.TTF";
+    std::filesystem::copy_file(source->path, unicode_font);
+    std::filesystem::copy_file(source->path, directory / L"unsupported.fon");
+    { std::ofstream invalid(directory / L"invalid.ttf", std::ios::binary); invalid << "not a font"; }
+    if (set_environment_variable("LOCALAPPDATA", fixture.dir.string().c_str()) != 0)
+        throw std::runtime_error("Could not set test user font directory");
+    const auto options = mrc::terminal_font_options();
+    bool user_font = false;
+    std::set<std::wstring> paths;
+    for (const auto& option : options.fonts) {
+        auto normalized = option.path.native();
+        std::transform(normalized.begin(), normalized.end(), normalized.begin(), [](wchar_t ch) {
+            return static_cast<wchar_t>(std::towlower(ch));
+        });
+        if (!paths.insert(normalized).second) throw std::runtime_error("Duplicate Windows font path");
+        if (option.path.filename() == unicode_font.filename()) user_font = true;
+        if (option.path.filename() == L"unsupported.fon" || option.path.filename() == L"invalid.ttf")
+            throw std::runtime_error("Unsupported or invalid font was offered");
+    }
+    if (!user_font || !mrc::supported_terminal_font(unicode_font))
+        throw std::runtime_error("User font directory or Unicode filename was not supported");
+    if (mrc::supported_terminal_font(directory / L"invalid.ttf"))
+        throw std::runtime_error("Invalid font passed format validation");
+    ImGuiContext* previous = ImGui::GetCurrentContext();
+    ImGuiContext* context = ImGui::CreateContext();
+    ImGui::SetCurrentContext(context);
+    const auto bytes = unicode_font.u8string();
+    ImFont* loaded = mrc::load_terminal_font(std::string(reinterpret_cast<const char*>(bytes.data()), bytes.size()));
+    ImGui::GetIO().Fonts->Build();
+    const bool works = loaded && loaded->GetFontBaked(17.f) &&
+                       loaded->GetFontBaked(17.f)->FindGlyphNoFallback('A');
+    ImGui::DestroyContext(context);
+    ImGui::SetCurrentContext(previous);
+    if (!works) throw std::runtime_error("Catalogued Unicode-path font did not load");
+    std::cout << "Windows font catalog found " << system.fonts.size() << " supported system fonts and user fonts\n";
+}
+#endif
 
 void test_app_applies_saved_ui_scale(ImFont* font) {
     const auto config_dir = mrc::config_directory();
@@ -303,8 +363,38 @@ void test_multiple_connection_tabs(ImFont* font) {
     if (app.host() != "first.example" || app.username() != "first")
         throw std::runtime_error("Disconnecting one tab affected another");
     click(tab_position("New connection###", true));
-    if (connections()->Tabs.Size != 2 || app.host() != "first.example")
+    if (connections()->Tabs.Size !=
+#ifdef _WIN32
+        3
+#else
+        2
+#endif
+        || app.host() != "first.example")
         throw std::runtime_error("Closing one tab affected another connection");
+#ifdef _WIN32
+    click(tab_position("+ Local"));
+    auto& context = *ImGui::GetCurrentContext();
+    if (context.OpenPopupStack.Size != 1 || !context.OpenPopupStack[0].Window)
+        throw std::runtime_error("Local terminal menu did not open");
+    const auto* popup = context.OpenPopupStack[0].Window;
+    click(ImVec2(popup->Pos.x + popup->Size.x * .5f,
+                 popup->Pos.y + ImGui::GetStyle().WindowPadding.y + ImGui::GetTextLineHeightWithSpacing() * .5f));
+    frame(); frame();
+    if (app.host() != "PowerShell" || !app.connected())
+        throw std::runtime_error("PowerShell tab did not start");
+    auto& bars = context.TabBars;
+    for (int index = 0; index < bars.GetMapSize(); ++index) {
+        auto* bar = bars.TryGetMapData(index);
+        if (!bar || bar->CurrFrameVisible != ImGui::GetFrameCount()) continue;
+        for (auto& tab : bar->Tabs)
+            if (std::string_view(ImGui::TabBarGetTabName(bar, &tab)) == "Files")
+                throw std::runtime_error("Local terminal exposed the SFTP view");
+    }
+    click(tab_position("PowerShell", true));
+    frame();
+    if (app.host() != "first.example")
+        throw std::runtime_error("Closing local terminal affected SSH tab");
+#endif
     std::cout << "Connection tabs preserve independent identities and disconnect independently\n";
 }
 
@@ -606,6 +696,9 @@ int main(int argc, char** argv) {
     try {
         test_local_directory();
         test_appearance_settings_round_trip();
+#ifdef _WIN32
+        test_windows_font_catalog();
+#endif
         test_terminal_font_covers_cjk();
         test_terminal_font_ranges_cover_prompt_icons();
         test_icon_font_merge();

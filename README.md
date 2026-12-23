@@ -2,8 +2,7 @@
 
 A small C++20 desktop SSH terminal and SFTP client. Dear ImGui provides the UI,
 GLFW/OpenGL provide the window, libssh2 handles SSH/SFTP, and libvterm interprets
-terminal escape sequences. macOS is the build target; the CMake dependency
-handling is portable, but only macOS is verified.
+terminal escape sequences. The client also supports Windows local terminals.
 
 ## Features
 
@@ -11,6 +10,8 @@ handling is portable, but only macOS is verified.
 - Interactive PTY shell with ANSI colors, alternate screen, UTF-8, resize,
   function/control keys, selection, clipboard and 5,000 lines of scrollback.
   A CJK font is merged into the terminal face so Chinese output is not lost.
+- Independent SSH tabs, and on Windows local PowerShell and WSL tabs using
+  ConPTY. Local tabs do not expose SFTP.
 - Local/remote directory browsers, single-file uploads/downloads, rename,
   folder creation and deletion of files or empty directories.
 - Background local directory scans with latest-request handling; failed scans
@@ -72,6 +73,13 @@ $env:MRC_FONT = 'C:\path\to\monospace.ttf'
 .\build\bundled\mini-remote-client.exe
 ```
 
+The Windows font picker scans system and current-user font registrations and
+the corresponding font directories. It offers supported TrueType outlines and
+OpenType CFF fonts in `.ttf`, `.otf` and `.ttc` files; for collections only the
+first face is used. Variable fonts use their default instance. Bitmap fonts,
+WOFF/WOFF2, CFF2-only fonts and color rendering are not supported. The picker
+performs basic format checks, not full validation of untrusted font files.
+
 Three presets are provided: `system` (Debug), `release` (Release, same
 dependency search) and `bundled` (Release, every dependency built from the
 pinned sources with `MRC_BUNDLED_*=ON`). The `bundled` build needs Homebrew
@@ -124,6 +132,12 @@ directories and downloaded sources under `build/` are not source-controlled.
    Use **+ New connection** to open another independent connection tab; switching
    tabs leaves other connections and transfers running. Close a tab with its
    close button to end that connection.
+   On Windows, choose **+ Local** then **PowerShell** or **WSL** to start an
+   independent local terminal tab. They require Windows 10 version 1809 or later; WSL additionally needs
+   an installed default distribution. WSL starts that distribution using
+   `wsl.exe`; configure the default distribution with Windows' WSL tools.
+   Closing a local tab ends its console session and Windows process tree;
+   processes deliberately detached inside WSL may continue.
 2. Verify a new host's SHA-256 fingerprint independently before trusting it.
    The displayed fingerprint uses hexadecimal bytes, explicitly labeled as
    such, not OpenSSH's default base64 display.
@@ -209,6 +223,10 @@ cmake --preset system -DMRC_SSH_INTEGRATION_TESTS=ON
 cmake --build --preset system
 ctest --preset system
 ```
+
+On Windows, `local_terminal_test` exercises real PowerShell input/output,
+Unicode, resizing, simultaneous sessions and exit. To additionally exercise an
+installed default WSL distribution, run `local_terminal_test.exe --wsl`.
 
 This needs Python 3, `sshd`, `ssh-keygen`, and a local user that OpenSSH allows
 to log in. It never changes `/etc/ssh` or the user's authorized keys. Tests
