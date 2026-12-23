@@ -126,6 +126,8 @@ directories and downloaded sources under `build/` are not source-controlled.
    such, not OpenSSH's default base64 display.
 3. Click inside Terminal to focus keyboard input. Drag to select text;
    Ctrl+Shift+C copies the selection (or visible screen), Ctrl+Shift+V pastes.
+   Right-click the terminal for the same Copy and Paste actions; Paste requires
+   an active terminal connection.
    Cmd+C/Cmd+V also work on macOS. Mouse wheel or Shift+PageUp/PageDown accesses
    scrollback; Latest returns to the live screen.
 4. In Files, double-click a directory or enter a path and press Enter. Select

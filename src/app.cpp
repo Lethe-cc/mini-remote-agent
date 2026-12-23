@@ -801,6 +801,13 @@ void App::terminal_view() {
     if (ImGui::IsItemActive() && ImGui::IsMouseDragging(ImGuiMouseButton_Left)) {
         selected_ = true; selection_end_ = mouse_cell();
     }
+    if (ImGui::BeginPopupContextItem("Terminal context")) {
+        if (ImGui::MenuItem("Copy")) ImGui::SetClipboardText(selection_text().c_str());
+        if (ImGui::MenuItem("Paste", nullptr, false, terminal_connected_)) {
+            if (const char* text = ImGui::GetClipboardText()) terminal_.paste(text);
+        }
+        ImGui::EndPopup();
+    }
     auto* draw = ImGui::GetWindowDrawList();
     draw->PushClipRect(origin, ImVec2(origin.x + available.x, origin.y + available.y), true);
     for (int row = 0; row < rows; ++row) {

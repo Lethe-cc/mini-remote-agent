@@ -174,6 +174,77 @@ void test_connection_dialog_layout(ImFont* font) {
     std::cout << "Connection dialog scales, fits the viewport and supports resizing\n";
 }
 
+void test_terminal_context_menu(ImFont* font) {
+    auto& io = ImGui::GetIO();
+    auto& platform = ImGui::GetPlatformIO();
+    const auto previous_get = platform.Platform_GetClipboardTextFn;
+    const auto previous_set = platform.Platform_SetClipboardTextFn;
+    void* previous_data = platform.Platform_ClipboardUserData;
+    std::string clipboard;
+    platform.Platform_ClipboardUserData = &clipboard;
+    platform.Platform_GetClipboardTextFn = [](ImGuiContext* context) -> const char* {
+        return static_cast<std::string*>(context->PlatformIO.Platform_ClipboardUserData)->c_str();
+    };
+    platform.Platform_SetClipboardTextFn = [](ImGuiContext* context, const char* text) {
+        *static_cast<std::string*>(context->PlatformIO.Platform_ClipboardUserData) = text;
+    };
+    {
+        mrc::App app(font);
+        auto frame = [&] { ImGui::NewFrame(); app.draw(); ImGui::Render(); };
+        auto click = [&](ImVec2 position, int button) {
+            io.AddMousePosEvent(position.x, position.y); frame();
+            io.AddMouseButtonEvent(button, true); frame();
+            io.AddMouseButtonEvent(button, false); frame();
+        };
+        frame();
+        ImGui::ClosePopupToLevel(0, true);
+        frame(); frame();
+        auto& context = *ImGui::GetCurrentContext();
+        click(ImVec2(10, 10), ImGuiMouseButton_Right);
+        if (!context.OpenPopupStack.empty())
+            throw std::runtime_error("Terminal menu opened outside the terminal");
+        ImGuiWindow* screen = nullptr;
+        for (auto* window : context.Windows)
+            if (window->Active && std::string_view(window->Name).find("Terminal screen") != std::string_view::npos)
+                screen = window;
+        if (!screen) throw std::runtime_error("Terminal screen not found");
+        const ImVec2 origin = screen->DC.CursorStartPos;
+        auto open_menu = [&] {
+            click(ImVec2(origin.x + 30.f, origin.y + 10.f), ImGuiMouseButton_Right);
+            frame();
+            if (context.OpenPopupStack.Size != 1 || !context.OpenPopupStack[0].Window)
+                throw std::runtime_error("Right-click did not open the terminal menu");
+            return context.OpenPopupStack[0].Window;
+        };
+        auto menu_item = [&](ImGuiWindow* popup, int row) {
+            return ImVec2(popup->Pos.x + popup->Size.x * .5f,
+                          popup->Pos.y + ImGui::GetStyle().WindowPadding.y +
+                          ImGui::GetTextLineHeightWithSpacing() * (row + .5f));
+        };
+        auto* popup = open_menu();
+        clipboard = "unchanged";
+        click(menu_item(popup, 1), ImGuiMouseButton_Left);
+        if (context.OpenPopupStack.empty() || clipboard != "unchanged")
+            throw std::runtime_error("Disconnected terminal accepted paste");
+        click(menu_item(popup, 0), ImGuiMouseButton_Left);
+        if (!context.OpenPopupStack.empty() || clipboard != app.terminal_text())
+            throw std::runtime_error("Copy without a selection did not copy the visible screen");
+        const ImVec2 start{origin.x + 5.f, origin.y + 10.f};
+        io.AddMousePosEvent(start.x, start.y); frame();
+        io.AddMouseButtonEvent(ImGuiMouseButton_Left, true); frame();
+        io.AddMousePosEvent(start.x + 45.f, start.y); frame(); frame();
+        io.AddMouseButtonEvent(ImGuiMouseButton_Left, false); frame();
+        popup = open_menu();
+        click(menu_item(popup, 0), ImGuiMouseButton_Left);
+        if (clipboard.empty() || clipboard.size() >= 20 || clipboard.find_first_not_of(' ') != std::string::npos)
+            throw std::runtime_error("Right-click did not preserve and copy the terminal selection");
+    }
+    platform.Platform_GetClipboardTextFn = previous_get;
+    platform.Platform_SetClipboardTextFn = previous_set;
+    platform.Platform_ClipboardUserData = previous_data;
+    std::cout << "Terminal context menu copies and disables paste while disconnected\n";
+}
+
 void test_identity_cleared_on_disconnect(ImFont* font) {
     struct Fixture {
         std::filesystem::path dir = std::filesystem::temp_directory_path() / ("mrc-profile-" + std::to_string(std::random_device{}()));
@@ -382,6 +453,7 @@ int main(int argc, char** argv) {
         test_icon_font_merge();
         test_app_applies_saved_ui_scale(font);
         test_connection_dialog_layout(font);
+        test_terminal_context_menu(font);
         mrc::App app(font);
         auto frame = [&] { ImGui::NewFrame(); app.draw(); ImGui::Render(); };
         frame();
