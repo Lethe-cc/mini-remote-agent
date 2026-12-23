@@ -1,0 +1,5 @@
+# Normalize text files to LF; never auto-convert on checkout.
+* text=auto eol=lf
+
+*.ico binary
+*.rgba binary
