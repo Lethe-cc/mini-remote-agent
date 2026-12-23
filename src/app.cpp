@@ -688,8 +688,23 @@ void App::appearance_dialog() {
 }
 void App::connection_dialog() {
     if (show_connection_) { ImGui::OpenPopup("Connection settings"); show_connection_ = false; }
-    modal_layout(540);
-    if (!ImGui::BeginPopupModal("Connection settings", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) return;
+    const auto* viewport = ImGui::GetMainViewport();
+    const auto& style = ImGui::GetStyle();
+    const ImVec2 max_size{std::max(1.f, viewport->WorkSize.x - 32.f),
+                          std::max(1.f, viewport->WorkSize.y - 32.f)};
+    const float label_width = std::max({ImGui::CalcTextSize("Saved server").x,
+                                        ImGui::CalcTextSize("Username").x,
+                                        ImGui::CalcTextSize("Passphrase").x,
+                                        ImGui::CalcTextSize("Key path").x});
+    const float initial_width = ImGui::GetFontSize() * 22.f + label_width +
+                                style.ItemInnerSpacing.x + style.WindowPadding.x * 2.f;
+    const float initial_height = ImGui::GetFrameHeightWithSpacing() * 8.f +
+                                 ImGui::GetFrameHeight() + style.WindowPadding.y * 2.f;
+    ImGui::SetNextWindowPos(viewport->GetWorkCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+    ImGui::SetNextWindowSize(ImVec2(std::min(initial_width, max_size.x),
+                                   std::min(initial_height, max_size.y)), ImGuiCond_Appearing);
+    ImGui::SetNextWindowSizeConstraints(ImVec2(1, 1), max_size);
+    if (!ImGui::BeginPopupModal("Connection settings", nullptr, ImGuiWindowFlags_HorizontalScrollbar)) return;
     if (close_settings_dialog_) {
         close_settings_dialog_ = false;
         ImGui::CloseCurrentPopup();
@@ -697,7 +712,8 @@ void App::connection_dialog() {
         return;
     }
     ImGui::BeginDisabled(remote_.running());
-    ImGui::PushItemWidth(-120);
+    ImGui::PushItemWidth(std::max(ImGui::GetFontSize() * 5.f,
+        ImGui::GetContentRegionAvail().x - label_width - style.ItemInnerSpacing.x));
     if (!saved_connections_.empty() && ImGui::BeginCombo("Saved server", "Select to fill fields")) {
         for (const auto& connection : saved_connections_) {
             const auto label = connection.username + " @ " + connection.host + ":" +
@@ -716,7 +732,12 @@ void App::connection_dialog() {
     ImGui::InputText("Host", host_.data(), host_.size());
     ImGui::InputInt("Port", &port_, 0);
     ImGui::InputText("Username", username_.data(), username_.size());
-    ImGui::RadioButton("Password", &authentication_, 0); ImGui::SameLine();
+    const float radio_width = ImGui::GetFrameHeight() * 2.f + style.ItemInnerSpacing.x * 2.f +
+                              style.ItemSpacing.x + ImGui::CalcTextSize("Password").x +
+                              ImGui::CalcTextSize("Private key").x;
+    const bool radios_fit = ImGui::GetContentRegionAvail().x >= radio_width;
+    ImGui::RadioButton("Password", &authentication_, 0);
+    if (radios_fit) ImGui::SameLine();
     ImGui::RadioButton("Private key", &authentication_, 1);
     if (authentication_ == 0) ImGui::InputText("Password##secret", password_.data(), password_.size(), ImGuiInputTextFlags_Password);
     else {
@@ -725,13 +746,16 @@ void App::connection_dialog() {
     }
     ImGui::PopItemWidth();
     const bool valid = host_[0] && username_[0] && port_ > 0 && port_ <= 65535 && (authentication_ == 0 || key_[0]);
+    const float buttons_width = ImGui::CalcTextSize("Connect").x + ImGui::CalcTextSize("Close").x +
+                                style.FramePadding.x * 4.f + style.ItemSpacing.x;
+    const bool buttons_fit = ImGui::GetContentRegionAvail().x >= buttons_width;
     ImGui::BeginDisabled(!valid);
-    if (ImGui::Button("Connect", ImVec2(100, 0))) {
+    if (ImGui::Button("Connect")) {
         if (connect()) ImGui::CloseCurrentPopup();
     }
     ImGui::EndDisabled();
     ImGui::EndDisabled();
-    ImGui::SameLine();
+    if (buttons_fit) ImGui::SameLine();
     if (ImGui::Button("Close")) { wipe(password_); wipe(passphrase_); ImGui::CloseCurrentPopup(); }
     ImGui::EndPopup();
 }

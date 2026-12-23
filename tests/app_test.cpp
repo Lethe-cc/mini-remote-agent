@@ -107,6 +107,73 @@ void test_app_applies_saved_ui_scale(ImFont* font) {
     std::cout << "App applies and restores the saved UI scale\n";
 }
 
+void test_connection_dialog_layout(ImFont* font) {
+    auto& io = ImGui::GetIO();
+    auto& style = ImGui::GetStyle();
+    const auto config_dir = mrc::config_directory();
+    mrc::save_appearance_settings(config_dir, {"", 2.f});
+    {
+        std::ofstream profile(config_dir / "connection.txt");
+        profile << std::quoted(std::string("example.test")) << " 22 "
+                << std::quoted(std::string("tester")) << " 1 "
+                << std::quoted(std::string("key")) << '\n';
+        std::ofstream history(config_dir / "saved_connections.txt");
+        history << std::quoted(std::string("example.test")) << " 22 "
+                << std::quoted(std::string("tester")) << " 1 "
+                << std::quoted(std::string("key")) << '\n';
+    }
+    style.FontScaleDpi = 1.25f;
+    auto run_case = [&](ImVec2 display, bool resize) {
+        io.DisplaySize = display;
+        mrc::App app(font);
+        auto frame = [&] { ImGui::NewFrame(); app.draw(); ImGui::Render(); };
+        frame(); frame(); frame();
+        auto* window = ImGui::FindWindowByName("Connection settings");
+        if (!window || !window->Active) throw std::runtime_error("Connection dialog is not open");
+        if (window->Flags & (ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoResize))
+            throw std::runtime_error("Connection dialog is not manually resizable");
+        if (window->Size.x > display.x - 31.f || window->Size.y > display.y - 31.f)
+            throw std::runtime_error("Connection dialog exceeds viewport");
+        if (std::abs(window->Pos.x + window->Size.x * .5f - display.x * .5f) > 2.f ||
+            std::abs(window->Pos.y + window->Size.y * .5f - display.y * .5f) > 2.f)
+            throw std::runtime_error("Connection dialog is not initially centered");
+        if (window->ContentSize.x > window->InnerRect.GetWidth() + 1.f)
+            throw std::runtime_error("Connection dialog content is horizontally clipped");
+        if (resize) {
+            const ImVec2 before_size = window->Size;
+            const ImVec2 corner{window->Pos.x + window->Size.x - 3.f, window->Pos.y + window->Size.y - 3.f};
+            io.AddMousePosEvent(corner.x, corner.y); frame();
+            io.AddMouseButtonEvent(0, true); frame();
+            io.AddMousePosEvent(corner.x + 100.f, corner.y + 60.f); frame(); frame();
+            io.AddMouseButtonEvent(0, false); frame(); frame();
+            if (window->Size.x < before_size.x + 50.f || window->Size.y < before_size.y + 30.f)
+                throw std::runtime_error("Dragging the connection dialog border did not resize it");
+            const ImVec2 resized = window->Size;
+            frame();
+            if (window->Size.x != resized.x || window->Size.y != resized.y)
+                throw std::runtime_error("Connection dialog size was reset after resizing");
+            const ImVec2 before_pos = window->Pos;
+            const ImVec2 title{window->Pos.x + window->Size.x * .5f,
+                               window->Pos.y + window->TitleBarHeight * .5f};
+            io.AddMousePosEvent(title.x, title.y); frame();
+            io.AddMouseButtonEvent(0, true); frame();
+            io.AddMousePosEvent(title.x + 60.f, title.y + 30.f); frame(); frame();
+            io.AddMouseButtonEvent(0, false); frame(); frame();
+            if (window->Pos.x < before_pos.x + 30.f || window->Pos.y < before_pos.y + 15.f)
+                throw std::runtime_error("Connection dialog position was reset after moving");
+        }
+        ImGui::ClosePopupToLevel(0, true);
+        frame();
+    };
+    run_case(ImVec2(1800, 1200), true);
+    run_case(ImVec2(640, 480), false);
+    style.FontScaleDpi = 1.f;
+    mrc::save_appearance_settings(config_dir, {"", 1.f});
+    { mrc::App app(font); }
+    io.DisplaySize = ImVec2(1180, 780);
+    std::cout << "Connection dialog scales, fits the viewport and supports resizing\n";
+}
+
 void test_identity_cleared_on_disconnect(ImFont* font) {
     struct Fixture {
         std::filesystem::path dir = std::filesystem::temp_directory_path() / ("mrc-profile-" + std::to_string(std::random_device{}()));
@@ -314,6 +381,7 @@ int main(int argc, char** argv) {
         test_terminal_font_ranges_cover_prompt_icons();
         test_icon_font_merge();
         test_app_applies_saved_ui_scale(font);
+        test_connection_dialog_layout(font);
         mrc::App app(font);
         auto frame = [&] { ImGui::NewFrame(); app.draw(); ImGui::Render(); };
         frame();
