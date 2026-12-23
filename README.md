@@ -38,6 +38,13 @@ supplies the optional system libraries:
 brew install cmake ninja glfw libssh2 libvterm
 ```
 
+On Linux (verified on Debian 13, GCC 14), the same dependency modules find
+system packages first; install the development packages to avoid source builds:
+
+```sh
+sudo apt install cmake ninja-build pkg-config libglfw3-dev libssh2-1-dev libvterm-dev libgl1-mesa-dev xorg-dev
+```
+
 Every third-party dependency is resolved by CMake itself; there is no package
 manager step. Each module looks for an installed library first and otherwise
 builds the pinned upstream tarball with `FetchContent`, verified against a
@@ -117,8 +124,11 @@ runs directly from the build directory.
 
 The verified macOS (Apple Silicon, Apple Clang 21, CMake 4.4) executables in
 this workspace are `build/system/mini-remote-client` and
-`build/bundled/mini-remote-client`; both pass `ctest --preset <name>`. Build
-directories and downloaded sources under `build/` are not source-controlled.
+`build/bundled/mini-remote-client`; both pass `ctest --preset <name>`. The
+`system` preset is additionally verified on Linux (Debian 13, GCC 14, CMake
+3.31): `ctest --preset system` passes and `--smoke-test` runs against a real
+X11 display (headless runs use `xvfb-run`, as in CI). Build directories and
+downloaded sources under `build/` are not source-controlled.
 
 ## Usage
 

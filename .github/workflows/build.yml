@@ -11,20 +11,28 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-14, macos-15]
+        os: [macos-14, macos-15, ubuntu-24.04]
         preset: [system, bundled]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
         with:
           persist-credentials: false
-      - name: Prerequisites
+      - name: Prerequisites (macOS)
+        if: runner.os == 'macOS'
         run: "brew install cmake ninja perl pkg-config openssl@3"
+      - name: Prerequisites (Linux)
+        if: runner.os == 'Linux'
+        run: "sudo apt-get update && sudo apt-get install -y --no-install-recommends cmake ninja-build perl pkg-config libssl-dev xorg-dev libgl1-mesa-dev xvfb"
       - name: Configure
         run: "cmake --preset ${{ matrix.preset }}"
       - name: Build
         run: "cmake --build --preset ${{ matrix.preset }}"
       - name: Test
         run: "ctest --preset ${{ matrix.preset }}"
-      - name: GUI smoke test
+      - name: GUI smoke test (macOS)
+        if: runner.os == 'macOS'
         run: "./build/${{ matrix.preset }}/mini-remote-client --smoke-test"
+      - name: GUI smoke test (Linux)
+        if: runner.os == 'Linux'
+        run: "xvfb-run -a ./build/${{ matrix.preset }}/mini-remote-client --smoke-test"
