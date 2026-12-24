@@ -96,6 +96,32 @@ void style() {
     style.Colors[ImGuiCol_CheckMark] = ImVec4(0.08f, 0.42f, 0.30f, 1);
     style.Colors[ImGuiCol_PlotHistogram] = ImVec4(0.76f, 0.39f, 0.24f, 1);
 }
+
+struct RenderState {
+    mrc::App* app;
+#ifdef _WIN32
+    float dpi_scale = 1.f;
+#endif
+};
+
+void render_frame(GLFWwindow* window, RenderState& state) {
+#ifdef _WIN32
+    update_dpi_scale(window, state.dpi_scale);
+#endif
+    ImGui_ImplOpenGL3_NewFrame();
+    ImGui_ImplGlfw_NewFrame();
+    ImGui::NewFrame();
+    state.app->draw();
+    ImGui::Render();
+    state.app->apply_pending_font();
+    int width, height;
+    glfwGetFramebufferSize(window, &width, &height);
+    glViewport(0, 0, width, height);
+    glClearColor(0.94f, 0.96f, 0.95f, 1);
+    glClear(GL_COLOR_BUFFER_BIT);
+    ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
+    glfwSwapBuffers(window);
+}
 }
 static int run_application(int argc, char** argv) {
     const bool smoke = argc > 1 && std::string_view(argv[1]) == "--smoke-test";
@@ -130,26 +156,23 @@ static int run_application(int argc, char** argv) {
     int result = 0;
     try {
         mrc::App app(font);
+        RenderState render_state{&app};
+        glfwSetWindowUserPointer(window, &render_state);
 #ifdef _WIN32
-        float dpi_scale = 1.f;
+        // Windows can mark a window dirty without any input, so redraw from the
+        // refresh callback there. Wayland delivers configure events through this
+        // callback from inside glfwPollEvents, and each swap waits for a compositor
+        // frame: one render per configure halves the frame rate while a corner is
+        // being dragged. The main loop already redraws every frame, so skip it.
+        glfwSetWindowRefreshCallback(window, [](GLFWwindow* refreshed_window) {
+            auto* state = static_cast<RenderState*>(glfwGetWindowUserPointer(refreshed_window));
+            if (state && state->app) render_frame(refreshed_window, *state);
+        });
 #endif
         int frames = 0;
         while (!glfwWindowShouldClose(window)) {
             glfwPollEvents();
-#ifdef _WIN32
-            update_dpi_scale(window, dpi_scale);
-#endif
-            ImGui_ImplOpenGL3_NewFrame(); ImGui_ImplGlfw_NewFrame(); ImGui::NewFrame();
-            app.draw();
-            ImGui::Render();
-            app.apply_pending_font();
-            int width, height;
-            glfwGetFramebufferSize(window, &width, &height);
-            glViewport(0, 0, width, height);
-            glClearColor(0.94f, 0.96f, 0.95f, 1);
-            glClear(GL_COLOR_BUFFER_BIT);
-            ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
-            glfwSwapBuffers(window);
+            render_frame(window, render_state);
             if (smoke && ++frames >= 5) break;
             if (glfwGetWindowAttrib(window, GLFW_ICONIFIED)) glfwWaitEventsTimeout(0.1);
         }
