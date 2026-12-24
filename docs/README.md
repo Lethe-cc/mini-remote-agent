@@ -10,7 +10,7 @@ Mini Remote Client（MRC）的设计与实现文档。功能使用方式请看
 | [build.md](./build.md) | CMake 目标结构、依赖解析策略、preset、离线构建、警告策略、CI、分发 | 配置构建或新增依赖时 |
 | [testing.md](./testing.md) | 测试矩阵、各测试覆盖点、集成夹具、GUI 冒烟、手工验证清单、写测试的约定 | 提交改动前后 |
 | [roadmap.md](./roadmap.md) | 已完成里程碑、能力边界、近期/中期计划、已知问题与优先级 | 规划下一步工作时 |
-| [mremoteng-ui-reference-analysis.md](./mremoteng-ui-reference-analysis.md) | 参考项目 mRemoteNG 的界面源码分析 | 做连接管理 UI 改造时 |
+| [reference/mremoteng-ui-reference-analysis.md](./reference/mremoteng-ui-reference-analysis.md) | 参考项目 mRemoteNG 的界面源码分析 | 做连接管理 UI 改造时 |
 | [mrc-connection-tree-ui-plan.md](./mrc-connection-tree-ui-plan.md) | 连接树与属性面板改造的详细计划（数据模型、迁移、分阶段、验收） | 实施该改造时 |
 
 ## 阅读顺序建议

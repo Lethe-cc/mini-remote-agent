@@ -4,7 +4,7 @@
 
 为 Mini Remote Client（MRC）规划一套参考 mRemoteNG、适配现有 Dear ImGui/SSH 实现的连接管理界面。本计划关注可实施的首版范围，不要求逐项复刻 mRemoteNG，也不包括增加新的远程协议。
 
-参考源码分析见 [mRemoteNG 界面设计参考分析](./mremoteng-ui-reference-analysis.md)。
+参考源码分析见 [mRemoteNG 界面设计参考分析](./reference/mremoteng-ui-reference-analysis.md)。
 
 ## 当前实现基线
 

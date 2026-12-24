@@ -40,7 +40,7 @@
 参考 mRemoteNG 的信息架构，把当前“扁平标签 + 对话框”升级为可分组的连接树与属性面板。
 方案、数据模型、迁移规则、分阶段实施与验收清单见
 [mrc-connection-tree-ui-plan.md](./mrc-connection-tree-ui-plan.md)；
-参考项目源码分析见 [mremoteng-ui-reference-analysis.md](./mremoteng-ui-reference-analysis.md)。
+参考项目源码分析见 [mremoteng-ui-reference-analysis.md](./reference/mremoteng-ui-reference-analysis.md)。
 
 阻塞此项的前置工作：配置文件格式需要一次性迁移到可分组的结构化格式，避免二次破坏兼容。
 

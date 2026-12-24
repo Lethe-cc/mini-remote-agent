@@ -98,8 +98,8 @@ mRemoteNG 的连接结构可递归序列化为 XML；它也支持其他数据提
 
 目前的保存连接列表是扁平记录，包含主机、端口、用户名、认证方式和密钥路径；保存逻辑位于 `Session`，而界面 Tab 和会话由 `App` 管理：
 
-- [app.hpp](../src/app.hpp)
-- [app.cpp](../src/app.cpp)
+- [app.hpp](../../src/app.hpp)
+- [app.cpp](../../src/app.cpp)
 
 引入树形导航后，建议由 `App` 维护唯一的连接树模型，避免不同 Session 各自加载、保存一份连接清单。模型变更后统一持久化；连接 Tab 持有其会话状态，树节点负责可复用的连接配置。
 
