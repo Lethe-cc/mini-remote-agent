@@ -73,6 +73,41 @@ plain + 按密钥类型掩码）：
 两条连接的校验，`remote.cpp` 内的进程级 `known_hosts_mutex` 进一步串行化不同 `Remote`
 （不同标签）之间的文件访问。
 
+```plantuml
+@startuml
+title Host key 校验与首连信任流程（Remote::Connection::verify）
+start
+:锁 host_mutex_ + known_hosts_mutex;
+:读 known_hosts（OpenSSH 格式）;
+:libssh2_knownhost_checkp 比对服务器密钥;
+switch (checkp 结果)
+case (MATCH)
+  :放行，直接返回;
+  stop
+case (MISMATCH)
+  :抛出 HOST KEY MISMATCH\n**拒绝连接，不降级**;
+  stop
+case (NOTFOUND)
+endswitch
+:释放数据库锁;
+:emit(HostKey 事件)\n含 SHA-256 十六进制指纹;
+:在 trust_decision_ 上条件等待 UI 决定;
+if (用户选择) then (拒绝 / 断连 / stop)
+  :抛出 "Host key not trusted";
+  stop
+else (信任)
+endif
+:重新加载数据库再 checkp（防并发写入竞态）;
+if (已被别人写入?) then (是)
+  :返回;
+  stop
+endif
+:knownhost_addc + 写临时文件(0600);
+:rename/MoveFileExW 原子替换 known_hosts;
+stop
+@enduml
+```
+
 ### 2.3 terminal worker
 
 打开 channel → `request_pty_ex("xterm-256color", columns, rows)` → `shell` → 切非阻塞。
@@ -83,6 +118,41 @@ plain + 按密钥类型掩码）：
   每帧发一个 SIGWINCH；成功后才更新本地 `rows/columns`。
 - 写 `pending`、读两条流（stdout/stderr，`stream<=1`）转 `TerminalData`。
 - `channel_eof` 即退出；无数据时 `wake_.wait_for(8ms)` 让出 CPU 同时保持低延迟。
+
+```plantuml
+@startuml
+title terminal_worker 主循环（连接建立后）
+start
+:open channel → request_pty_ex("xterm-256color") → shell;
+:session 切非阻塞 · emit(Status Connected);
+while (!stop_requested?) is (yes)
+  partition "锁 mutex_" {
+    if (pending 为空?) then (yes)
+      :pending = 搬运 input_;
+    endif
+    if (rows_/columns_ 变化 且 !resizing?) then (yes)
+      :记录目标尺寸, resizing = true;
+    endif
+  }
+  if (resizing?) then (yes)
+    :request_pty_size(目标);
+    if (返回 EAGAIN?) then (是)
+      :保持 resizing，下轮重试\n(**单飞**：拖拽期间只追最新尺寸);
+    else (否)
+      :check → 更新本地 rows/columns\nresizing = false;
+    endif
+  endif
+  :channel_write(pending) 部分写续传;
+  :读 stdout/stderr 两流 → emit(TerminalData);
+  if (channel_eof?) then (yes)
+    break
+  endif
+  :wait_for(8ms) 或 input_ 非空即醒;
+endwhile (no)
+:emit(Closed) · terminal_running_=false;
+stop
+@enduml
+```
 
 ### 2.4 files worker 与作业队列
 
@@ -114,6 +184,42 @@ worker 阻塞等 `jobs_` 非空，取出后 `execute()`；异常转成该 job �
   队列里始终只有一条最新进度。
 - **取消**：每块前后 `cancellation()` 检查 `cancelled_id_`/stop_token；异常路径清理临时文件
   （远端 `unlink`、本地 `remove`）。
+
+```plantuml
+@startuml
+title 上传作业生命周期（下载镜像对称；目标改为本地临时文件）
+start
+:校验源 = 常规文件\n(symlink_status, 拒绝 symlink/fifo/目录);
+:lstat 远端目标;
+if (目标已存在 且 !overwrite?) then (是)
+  :emit(Exists) → UI 询问;
+  :用户确认后带 overwrite=true 重新入队;
+  stop
+endif
+:打开远端临时文件 <remote>.mrc-<rand>.part\n(FXF_CREAT|EXCL, 0600);
+repeat
+  :读本地 64KiB 块;
+  if (cancelled / stop?) then (是)
+    :抛 "Cancelled";
+    break
+  endif
+  :sftp_write 全量补写;
+  :每 >100ms emit(Progress)（按 id 覆盖旧值）;
+repeat while (未到 EOF?) is (yes)
+->EOF;
+:close 临时文件;
+if (overwrite?) then (是)
+  :posix_rename 原子覆盖\n(libssh2<1.11.1 或 server 不支持 → 报错保留原件);
+else (否)
+  :rename_ex 发布（EXCL 保证不覆盖）;
+endif
+:emit(Done);
+stop
+@enduml
+```
+
+任何一步失败（含取消）都会走 catch：关句柄、`unlink` 远端/删除本地临时文件后重抛，
+**目标原件从不被截断**——这是"取消不毁文件"承诺的来源。
 
 ## 3. 应用层事件汇聚（app.cpp::Session::events）
 
@@ -179,6 +285,26 @@ writer 线程从 `input_queue` 取块 `WriteFile(p.input)`，部分写时循环�
 留在 `state->output` 下帧继续，防止一次 `cat` 大文件冻结渲染。WSL 发行版枚举读
 `HKCU\...\Lxss` 注册表的 `DistributionName`，去重排序。
 
+```plantuml
+@startuml
+title AsyncLocalTerminal 状态机（snapshot.state，UI 每帧 take_snapshot 读取）
+[*] --> Starting : 构造：detach 线程开始 start()
+Starting --> Running : backend->start 成功
+Starting --> Failed : start 返回 false / 抛异常\n(记录 error，UI 显示 "Failed to start")
+Running --> Exited : backend->running() == false\n(携带 exit_code；非零码时 UI 追加 error)
+Running --> Stopped : UI 调 stop()（关标签/断连）
+Starting --> Stopped : UI 调 stop()
+Failed --> [*]
+Exited --> [*]
+Stopped --> [*]
+note right of Running
+  运行期间 State 上的双向数据：
+  UI→线程: input 队列(≤1MiB) / size 请求
+  线程→UI: output(取帧≤32KiB) / snapshot.error
+end note
+@enduml
+```
+
 ## 5. 字体图集（app.cpp 顶部 + font_catalog.cpp）
 
 `load_terminal_font_impl` 分层合并多张 face（ImGui `MergeMode`：只补主字体缺的字形，
@@ -214,6 +340,43 @@ writer 线程从 `input_queue` 取块 `WriteFile(p.input)`，部分写时循环�
 - 窗口最小化（`GLFW_ICONIFIED`）时用 `glfwWaitEventsTimeout(0.1)` 替代忙轮询。
 
 ## 7. 后台目录扫描（LocalDirectory）
+
+```plantuml
+@startuml
+title LocalDirectory 单槽请求（generation_ 只留最新）
+start
+partition "UI 线程" {
+  :refresh_local(path);
+  :request(): ++generation_, pending_ = {id,…}\n(旧 pending 被直接覆盖), notify;
+}
+partition "扫描线程" {
+  :wait(pending_ 有值);
+  :取出并清空 pending_;
+  :canonical(path) → 逐条目 symlink_status;
+  while (还有条目?) is (yes)
+    if (stop 或 id != generation_?) then (是)
+      :丢弃本次扫描;
+      detach
+    endif
+    :收集 FileEntry;
+  endwhile (no)
+  if (id == generation_?) then (是)
+    :排序后写 result_;
+  else (否)
+    :过期结果，丢弃;
+  endif
+}
+partition "UI 线程（下一帧）" {
+  :events(): poll() 取走 result_;
+  if (result.id == local_listing_id_?) then (是)
+    :更新列表/路径, local_listing_=false;
+  else (否)
+    :被更新请求取代，忽略;
+  endif
+}
+stop
+@enduml
+```
 
 单请求槽设计：`request()` 递增 `generation_` 覆盖 `pending_`；worker 扫描时若 `result.id !=
 generation_`（有更新请求到来）则丢弃当前结果。`poll()` 用 `std::exchange` 取走 `result_`。

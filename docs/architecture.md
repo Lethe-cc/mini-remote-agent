@@ -41,6 +41,50 @@ MRC 是一个 C++20 单可执行程序：SSH 终端 + SFTP 文件管理。UI 由
         └───────────────────┘   └──────────────────────┘  │
 ```
 
+```plantuml
+@startuml
+skinparam componentStyle rectangle
+skinparam legendBackgroundColor transparent
+title MRC 模块与线程总览（PlantUML 组件图）
+
+package "UI 线程（main）" {
+  [main.cpp\nGLFW/ImGui 生命周期 · 帧循环] as MAIN
+  [app.cpp\nApp / Session / LocalDirectory(UI端)] as APP
+  [terminal.cpp\nTerminal（libvterm 封装）] as TERM
+  [font_catalog.cpp\n字体扫描与 sfnt 校验] as FONT
+}
+
+package "后台线程" {
+  [remote.cpp\nterminal_worker（jthread）] as TW
+  [remote.cpp\nfiles_worker（jthread）] as FW
+  [LocalDirectory worker（jthread）] as LDS
+  [local_terminal.cpp\nConPTY reader/writer + 启动线程] as CPTY
+  [App WSL 枚举线程] as WSL
+}
+
+database "Remote 共享状态\nmutex_ + wake_\n(events_/jobs_/input_/rows_)" as RQ
+
+cloud "远端 sshd" as SSH
+node "本地 shell\nPowerShell / WSL" as LSH
+artifact "known_hosts /\nappearance.txt /\nconnection.txt" as CFG
+
+MAIN --> APP : draw() → events()
+MAIN ..> FONT : 启动时构建字体图集
+APP --> TERM : feed()/key()/cell()
+APP --> RQ : send()/resize()/enqueue()/poll()
+RQ --> TW : input_/rows_ 唤醒
+RQ --> FW : jobs_ 唤醒
+TW --> SSH : PTY 通道（libssh2）
+FW --> SSH : SFTP 子系统
+TW ..> CFG : host key 落盘
+FW ..> CFG
+APP --> LDS : request()/poll()
+APP --> CPTY : send()/take_output()/resize()
+CPTY --> LSH : ConPTY 管道
+APP ..> WSL : 触发枚举（Windows）
+@enduml
+```
+
 源码与职责（对应 [src/](../src)）：
 
 | 文件 | 职责 | 所属线程 |
@@ -67,8 +111,63 @@ MRC 自身不解析 ANSI：终端仿真完全委托给 libvterm，见 [implement
 - `App` 通过 `std::shared_ptr<WslCatalog>`（含 mutex/loading/result）在后台线程枚举
   WSL 发行版，避免阻塞 UI。
 
-标签间只共享外观：`App::synchronize_appearance()` 每帧把活动标签的 `terminal_font_`、
-字体路径与 UI scale 复制给其它标签，使外观在标签切换时保持一致。
+标签间只共享外观：`App::draw()` 末尾的 `App::synchronize_appearance()` 每帧把活动标签的
+`terminal_font_`、字体路径与 UI scale 复制给其它标签，使外观在标签切换时保持一致。
+
+```plantuml
+@startuml
+skinparam classAttributeIconSize 0
+title 对象所有权（组合关系）
+
+class "main (进程)" as MAIN {
+  GLFWwindow* window
+  ImGui context
+}
+class App {
+  tabs_ : vector<Tab>
+  active_tab_ / next_tab_id_
+  wsl_catalog_ : shared_ptr<WslCatalog>
+  +draw() / apply_pending_font()
+}
+class Tab {
+  id : uint64
+}
+class Session {
+  host_ / port_ / username_ …
+  terminal_status_ / error_
+  transfers_ : map<id, Transfer>
+  scroll_ / selection_*
+  +draw() / events() / connect() / disconnect()
+}
+class Terminal {
+  vterm* / screen*
+  history_ : deque(≤5000 行)
+  output_ : string
+}
+class Remote {
+  mutex_ / wake_
+  events_ / jobs_ / input_
+  terminal_thread_ : jthread
+  files_thread_ : jthread
+}
+class AsyncLocalTerminal {
+  state_ : shared_ptr<State>
+}
+class LocalDirectory {
+  thread_ : jthread
+  pending_ / result_（单槽）
+}
+
+MAIN *-"1" App
+App *-"1..*" Tab
+Tab *-"1" Session
+Session *-"1" Terminal
+Session *-"1" Remote
+Session o-"0..1" AsyncLocalTerminal : 仅本地标签
+Session *-"1" LocalDirectory
+App o-"1" WslCatalog : shared_ptr\n( detach 线程写 )
+@enduml
+```
 
 ## 3. 线程模型
 
@@ -115,7 +214,67 @@ TerminalData, Directory, Progress, Done, Exists, Closed}`，`files` 区分归属
 事件按 job id 原地覆盖，避免刷屏；`TerminalData` 在 `events_` 达 256 时等待 UI 消费，
 形成背压。`poll()` 一次性搬空 `events_` 并 `notify`（唤醒被背压阻塞的 worker）。
 
+```plantuml
+@startuml
+title 一帧内的事件汇聚与输入回发（Session::events → terminal_view）
+participant "对端 sshd" as SSH
+participant "terminal_worker" as W
+database "Remote 状态\n(mutex_+wake_)" as Q
+participant "Session\n(UI 线程)" as S
+participant "Terminal\n(libvterm)" as T
+
+== worker 侧（后台线程） ==
+SSH -> W : PTY 字节
+W -> Q : emit(TerminalData)\n(events_ ≥256 时等待，形成背压)
+Q -> W : poll() 取走数据后 notify 唤醒
+== UI 侧（每帧一次） ==
+S -> Q : poll() 搬空 events_
+Q --> S : [Status / TerminalData / Directory / Progress …]
+S -> T : feed(terminal_data)
+T --> S : cell(row,col,scroll)（逐格绘制/复制）
+S -> T : take_output()（按键/粘贴编码）
+T --> S : ANSI 输入串
+S -> Q : send(bytes) → notify
+Q -> W : input_ 非空被唤醒
+W -> SSH : channel_write
+@enduml
+```
+
 ## 5. 启动与帧循环
+
+```plantuml
+@startuml
+title 启动序列与每帧流程（main.cpp）
+start
+partition "启动（一次性）" {
+  :Windows: 设置 Per-Monitor V2 DPI 感知;
+  :glfwInit → 创建 1180x780 窗口\n(core 3.2 · 最小 640x480 · swap interval 1);
+  :ImGui context + load_terminal_font()\n(分层合并字体图集);
+  :样式 · GLFW/OpenGL3 后端初始化;
+  if (Windows?) then (yes)
+    :注册 window refresh 回调 → render_frame;
+  else (Wayland/macOS)
+    :不注册（configure 风暴下会成倍拉长帧周期）;
+  endif
+  :构造 App（自动 add_session）;
+}
+repeat
+  :glfwPollEvents();
+  :ImGui_ImplOpenGL3_NewFrame → ImGui_ImplGlfw_NewFrame → NewFrame;
+  :app.draw()\n→ 各 Session::events() 汇聚后端事件\n→ 终端/文件/传输视图 → synchronize_appearance;
+  :ImGui::Render → apply_pending_font();
+  :glViewport/glClear → RenderDrawData → glfwSwapBuffers;
+  if (--smoke-test 满 5 帧?) then (yes)
+    break
+  endif
+  if (窗口最小化?) then (yes)
+    :glfwWaitEventsTimeout(0.1) 降 CPU;
+  endif
+repeat while (glfwWindowShouldClose?) is (no)
+:后端 shutdown → 销毁窗口/context → glfwTerminate;
+stop
+@enduml
+```
 
 `main.cpp::run_application`：
 
