@@ -28,6 +28,16 @@ terminal escape sequences. The client also supports Windows local terminals.
 - Temporary-file transfers: cancellation does not truncate the destination.
   Existing destinations require explicit confirmation.
 
+## Documentation
+
+Design and implementation notes live in [docs/](docs/README.md):
+[architecture](docs/architecture.md) (modules, ownership, threading, event flow),
+[implementation](docs/implementation.md) (per-subsystem algorithms and trade-offs),
+[build](docs/build.md) (dependency resolution, presets, offline builds, CI),
+[testing](docs/testing.md) (coverage, fixtures, manual checklist) and
+[roadmap](docs/roadmap.md) (boundaries and planned work). Start with the index in
+[docs/README.md](docs/README.md).
+
 ## Build With CMake
 
 Requirements: CMake 3.22+, Ninja, Perl, an Apple Clang/Xcode toolchain with
@@ -98,11 +108,10 @@ only on the OpenSSL dylib and system frameworks.
 
 `MRC_LOCAL_DEPS_DIR` defaults to `build-deps/`. If it contains
 `<name>-<version>.tar.gz` and that file's digest matches the pinned one, the
-tarball is used instead of the network; the checkout already ships
-`imgui-1.92.9.tar.gz`, `libssh2-1.11.1.tar.gz` and `libvterm-0.3.3.tar.gz`.
-Only GLFW 3.5.1 is then downloaded. Alternatively pre-extract a dependency and
-pass `-DFETCHCONTENT_SOURCE_DIR_<NAME>=/path/to/source`, or set
-`-DFETCHCONTENT_FULLY_DISCONNECTED=ON` once everything is populated. To raise
+tarball is used instead of the network; the directory is not part of the
+checkout, so place the tarballs there yourself to build offline. Alternatively
+pre-extract a dependency and pass `-DFETCHCONTENT_SOURCE_DIR_<NAME>=/path/to/source`,
+or set `-DFETCHCONTENT_FULLY_DISCONNECTED=ON` once everything is populated. To raise
 a pinned version, update both `MRC_<DEP>_VERSION` and `MRC_<DEP>_SHA256`.
 
 libssh2 1.11.0 supports normal transfers, but remote overwrite is intentionally
