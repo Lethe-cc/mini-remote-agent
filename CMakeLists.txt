@@ -5,6 +5,12 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+# Without a build type CMake passes no -O flag at all, which makes the unoptimized
+# Dear ImGui, GLFW and libvterm objects dominate the frame cost. Only default this
+# for single-config generators that were given nothing; presets still decide.
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+  set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
+endif()
 # macOS marks the whole OpenGL 3.2 API we use as deprecated since 10.14; this is
 # Apple's documented switch for silencing that, not a way to hide real warnings.
 if(APPLE)
