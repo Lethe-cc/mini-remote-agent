@@ -156,8 +156,9 @@ checkout 固定到 commit SHA 且 `persist-credentials: false`）：
   `fonts-noto-cjk` 供 `app_test` 的汉字覆盖断言，runner 默认不带 CJK 字体）；
   macOS 前置：`cmake ninja perl pkg-config openssl@3`。
 - 步骤：`cmake --preset` → `cmake --build --preset` → `ctest --preset` →
-  GUI 冒烟。Linux 用 `xvfb-run -a ./build/<preset>/mini-remote-client --smoke-test`，
-  macOS 直接运行。
+  GUI 冒烟。Linux 用 `xvfb-run -a ./build/<preset>/mini-remote-client --smoke-test`；
+  macOS 不跑冒烟——runner 虚拟机没有 OpenGL core profile 像素格式（NSGL 建窗即失败），
+  而 `--smoke-test` 需要真实窗口服务会话，同一帧循环已由 Linux 侧覆盖。
 
 `--smoke-test` 渲染 5 帧后退出，需要可用的窗口服务；在无图形会话（如 headless SSH）中
 不可运行。集成测试（`MRC_SSH_INTEGRATION_TESTS`）在 CI 中保持关闭：macOS 上非 root 无法

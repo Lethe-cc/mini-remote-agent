@@ -43,9 +43,9 @@ jobs:
         run: "cmake --build --preset ${{ matrix.preset }}"
       - name: Test
         run: "ctest --preset ${{ matrix.preset }}"
-      - name: GUI smoke test (macOS)
-        if: runner.os == 'macOS'
-        run: "./build/${{ matrix.preset }}/mini-remote-client --smoke-test"
+      # No macOS smoke test: the runner VMs expose no OpenGL core-profile pixel
+      # format (NSGL fails at window creation), and --smoke-test needs a real
+      # window server session. Linux covers the same frame loop under Xvfb.
       - name: GUI smoke test (Linux)
         if: runner.os == 'Linux'
         run: "xvfb-run -a ./build/${{ matrix.preset }}/mini-remote-client --smoke-test"
