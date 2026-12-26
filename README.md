@@ -52,7 +52,7 @@ On Linux (verified on Debian 13, GCC 14), the same dependency modules find
 system packages first; install the development packages to avoid source builds:
 
 ```sh
-sudo apt install cmake ninja-build pkg-config libglfw3-dev libssh2-1-dev libvterm-dev libgl1-mesa-dev xorg-dev
+sudo apt install cmake ninja-build pkg-config libglfw3-dev libssh2-1-dev libvterm-dev libgl1-mesa-dev xorg-dev libwayland-dev libxkbcommon-dev
 ```
 
 Every third-party dependency is resolved by CMake itself; there is no package

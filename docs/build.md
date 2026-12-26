@@ -105,10 +105,13 @@ macOS（Homebrew，全部可选——缺失时自动回落源码）：
 brew install cmake ninja glfw libssh2 libvterm
 ```
 
-Linux（Debian 13 / GCC 14 已验证；`xorg-dev` 是 GLFW 构建 X11 后端所需）：
+Linux（Debian 13 / GCC 14 已验证；`xorg-dev` 是 GLFW 构建 X11 后端所需，
+`libwayland-dev` + `libxkbcommon-dev` 是 Wayland 后端所需——GLFW 默认同时构建两个
+后端，Wayland 部分还需要 `wayland-scanner`，由 `libwayland-dev` 依赖的
+`libwayland-bin` 提供）：
 
 ```sh
-sudo apt install cmake ninja-build pkg-config libglfw3-dev libssh2-1-dev libvterm-dev libgl1-mesa-dev xorg-dev
+sudo apt install cmake ninja-build pkg-config libglfw3-dev libssh2-1-dev libvterm-dev libgl1-mesa-dev xorg-dev libwayland-dev libxkbcommon-dev
 ```
 
 Windows：Visual Studio/MinGW + C++20；ConPTY 需要 Windows 10 1809+。Windows 特有资源
@@ -142,7 +145,8 @@ checkout 固定到 commit SHA 且 `persist-credentials: false`）：
 
 - 矩阵 `os: [macos-14, macos-15, ubuntu-24.04]` × `preset: [system, bundled]`，
   `fail-fast: false`。
-- Linux 前置：`cmake ninja-build perl pkg-config libssl-dev xorg-dev libgl1-mesa-dev xvfb`；
+- Linux 前置：`cmake ninja-build perl pkg-config libssl-dev xorg-dev libgl1-mesa-dev xvfb libwayland-dev libxkbcommon-dev`
+  （后两个供 bundled preset 的 GLFW Wayland 后端与 `wayland-scanner`）；
   macOS 前置：`cmake ninja perl pkg-config openssl@3`。
 - 步骤：`cmake --preset` → `cmake --build --preset` → `ctest --preset` →
   GUI 冒烟。Linux 用 `xvfb-run -a ./build/<preset>/mini-remote-client --smoke-test`，
