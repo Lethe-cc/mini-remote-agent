@@ -16,6 +16,14 @@ constexpr float minimum_ui_scale = 0.75f;
 constexpr float maximum_ui_scale = 2.f;
 float applied_ui_scale = 1.f;
 
+void apply_global_ui_scale(float target) {
+    target = std::clamp(target, minimum_ui_scale, maximum_ui_scale);
+    auto& style = ImGui::GetStyle();
+    style.ScaleAllSizes(target / applied_ui_scale);
+    style.FontScaleMain = target;
+    applied_ui_scale = target;
+}
+
 template<size_t Size> void set(std::array<char, Size>& target, const std::string& value) {
     const size_t count = std::min(value.size(), Size - 1);
     std::memcpy(target.data(), value.data(), count);
@@ -650,10 +658,7 @@ void Session::apply_pending_font() {
 }
 void Session::apply_ui_scale() {
     ui_scale_ = std::clamp(ui_scale_, minimum_ui_scale, maximum_ui_scale);
-    auto& style = ImGui::GetStyle();
-    style.ScaleAllSizes(ui_scale_ / applied_ui_scale);
-    style.FontScaleMain = ui_scale_;
-    applied_ui_scale = ui_scale_;
+    apply_global_ui_scale(ui_scale_);
 }
 void Session::appearance_dialog() {
     if (show_appearance_) {
@@ -1211,7 +1216,11 @@ struct App::WslCatalog {
 };
 
 App::App(ImFont* terminal_font) : wsl_catalog_(std::make_shared<WslCatalog>()), terminal_font_(terminal_font) {
-    add_session();
+    // No session tab is created on startup; the user opens one with
+    // "+ New connection" (or "+ Local"). The saved appearance still has to be
+    // applied before the first frame, which used to happen via the Session.
+    const auto appearance = load_appearance_settings(config_directory());
+    apply_global_ui_scale(appearance.ui_scale);
 }
 
 void App::refresh_wsl_distributions() {
@@ -1246,7 +1255,8 @@ void App::add_session(std::optional<LocalShell> local_shell, std::string distrib
 }
 
 void App::synchronize_appearance() {
-    auto& active = *tabs_[active_tab_].session;
+    if (tabs_.empty()) return;
+    auto& active = *tabs_[std::min(active_tab_, tabs_.size() - 1)].session;
     terminal_font_ = active.terminal_font_;
     for (auto& tab : tabs_) {
         auto& session = *tab.session;
@@ -1321,27 +1331,65 @@ void App::draw() {
 #endif
         ImGui::EndTabBar();
     }
+    if (tabs_.empty()) {
+        // Start page: no session exists yet, so the header row and the two
+        // creation buttons are the only actionable content.
+        ImGui::TextDisabled("No connection");
+        ImGui::Spacing();
+        if (ImGui::Button("New SSH connection")) add = true;
+#ifdef _WIN32
+        ImGui::SameLine();
+        if (ImGui::Button("New local terminal")) {
+            refresh_wsl_distributions();
+            ImGui::OpenPopup("Local terminals");
+        }
+        if (ImGui::BeginPopup("Local terminals")) {
+            if (ImGui::MenuItem("PowerShell")) add_local = LocalShell::PowerShell;
+            if (ImGui::BeginMenu("WSL distributions")) {
+                WslDistributions options;
+                bool loading = false;
+                {
+                    std::lock_guard lock(wsl_catalog_->mutex);
+                    options = wsl_catalog_->result;
+                    loading = wsl_catalog_->loading;
+                }
+                if (loading) ImGui::TextDisabled("Loading...");
+                else {
+                    if (options.names.empty()) ImGui::TextDisabled("No registered distributions found");
+                    if (!options.error.empty()) ImGui::TextWrapped("%s", options.error.c_str());
+                    for (const auto& name : options.names) {
+                        ImGui::PushID(name.c_str());
+                        if (ImGui::MenuItem(name.c_str())) { add_local = LocalShell::Wsl; distribution = name; }
+                        ImGui::PopID();
+                    }
+                }
+                ImGui::EndMenu();
+            }
+            ImGui::EndPopup();
+        }
+#endif
+    }
     synchronize_appearance();
     ImGui::End();
     if (closed) {
         tabs_[*closed].session->disconnect();
         tabs_.erase(tabs_.begin() + static_cast<std::ptrdiff_t>(*closed));
-        if (tabs_.empty()) add_session();
-        else if (*closed < active_tab_) --active_tab_;
-        else if (active_tab_ >= tabs_.size()) active_tab_ = tabs_.size() - 1;
+        // Closing the last tab leaves the start page; no tab is recreated.
+        if (!tabs_.empty()) active_tab_ = std::min(*closed, tabs_.size() - 1);
     }
     if (add) add_session(std::nullopt, {}, true);
     if (add_local) add_session(add_local, std::move(distribution));
 }
 
 void App::apply_pending_font() {
+    if (tabs_.empty()) return;
     tabs_[active_tab_].session->apply_pending_font();
     synchronize_appearance();
 }
-bool App::connect() { return tabs_[active_tab_].session->connect(); }
-void App::disconnect() { tabs_[active_tab_].session->disconnect(); }
-bool App::connected() const { return tabs_[active_tab_].session->connected(); }
-std::string App::host() const { return tabs_[active_tab_].session->host(); }
-std::string App::username() const { return tabs_[active_tab_].session->username(); }
-std::string App::terminal_text() const { return tabs_[active_tab_].session->terminal_text(); }
+bool App::connect() { return !tabs_.empty() && tabs_[active_tab_].session->connect(); }
+void App::disconnect() { if (!tabs_.empty()) tabs_[active_tab_].session->disconnect(); }
+bool App::connected() const { return !tabs_.empty() && tabs_[active_tab_].session->connected(); }
+std::string App::host() const { return tabs_.empty() ? std::string{} : tabs_[active_tab_].session->host(); }
+std::string App::username() const { return tabs_.empty() ? std::string{} : tabs_[active_tab_].session->username(); }
+std::string App::terminal_text() const { return tabs_.empty() ? std::string{} : tabs_[active_tab_].session->terminal_text(); }
 }

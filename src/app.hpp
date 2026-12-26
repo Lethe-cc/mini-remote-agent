@@ -188,6 +188,11 @@ public:
     bool connect();
     void disconnect();
     bool connected() const;
+    size_t session_count() const { return tabs_.size(); }
+    // Programmatic equivalent of clicking "+ New connection". Tests use it
+    // because the tabless start page offers no stable click anchor; the click
+    // path itself is covered by test_multiple_connection_tabs.
+    void open_new_connection(bool with_dialog = true) { add_session(std::nullopt, {}, with_dialog); }
     std::string host() const;
     std::string username() const;
     std::string terminal_text() const;

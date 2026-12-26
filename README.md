@@ -141,8 +141,9 @@ downloaded sources under `build/` are not source-controlled.
 
 ## Usage
 
-1. The app starts without opening a connection dialog. Open **Connection** or
-   **+ New connection** and choose a server from Saved server, or enter its host,
+1. The app starts on an empty start page: no session tab and no connection
+   dialog. Click **New SSH connection** (or **+ New connection**) to open the
+   first tab, then choose a server from Saved server, or enter its host,
    port, user and authentication details. Choosing an entry fills those fields;
    entries are saved when Connect is clicked. Host, port, username, auth mode
    and key path are saved, but not passwords or passphrases. If no key path is

@@ -103,8 +103,9 @@ MRC 自身不解析 ANSI：终端仿真完全委托给 libvterm，见 [implement
 - `main` 持有 GLFW `window`、ImGui context 和唯一的 `App app`。字体在 `App` 构造前由
   `mrc::load_terminal_font()` 生成并传入，作为默认 `terminal_font_`。
 - `App` 持有 `std::vector<Tab>`，每个 `Tab` 有一个自增 `id` 与 `std::unique_ptr<Session>`。
-  构造 `App` 时自动 `add_session()`，因此进程始终至少有一个标签。关闭标签调用该
-  `Session::disconnect()` 后从 `tabs_` 移除；若清空则再补一个。
+  构造 `App` 时**不创建任何标签**：启动后显示无会话的开始页（"No connection" + 新建按钮），
+  用户通过 **+ New connection**（Windows 上还有 **+ Local**）显式建立会话。关闭标签调用该
+  `Session::disconnect()` 后从 `tabs_` 移除；关到最后一个同样回到开始页，不再自动补建。
 - `Session` 内嵌（非指针）`Remote remote_` 与 `Terminal terminal_`，并可选持有
   `std::unique_ptr<AsyncLocalTerminal>`。一个 `Session` 即一套完全独立的连接状态：
   主机、认证、终端屏幕、两端文件列表、传输队列、各类 prompt 队列都在此内。
@@ -159,7 +160,7 @@ class LocalDirectory {
 }
 
 MAIN *-"1" App
-App *-"1..*" Tab
+App *-"0..*" Tab
 Tab *-"1" Session
 Session *-"1" Terminal
 Session *-"1" Remote
@@ -256,7 +257,7 @@ partition "启动（一次性）" {
   else (Wayland/macOS)
     :不注册（configure 风暴下会成倍拉长帧周期）;
   endif
-  :构造 App（自动 add_session）;
+  :构造 App（无标签，显示开始页）;
 }
 repeat
   :glfwPollEvents();

@@ -34,6 +34,16 @@ int unset_environment_variable(const char* name) { return unsetenv(name); }
 void close_open_popups() {
     if (!ImGui::GetCurrentContext()->OpenPopupStack.empty()) ImGui::ClosePopupToLevel(0, true);
 }
+// ImGui opens and closes popups one frame after they are requested, so a test
+// that clicks "+ New connection" and then wants a clean stack must wait for the
+// dialog to appear before dismissing it, and wait again until it is gone.
+template<typename Frame>
+void dismiss_connection_dialog(Frame frame) {
+    auto& stack = ImGui::GetCurrentContext()->OpenPopupStack;
+    for (int i = 0; i < 10 && stack.empty(); ++i) frame();
+    close_open_popups();
+    for (int i = 0; i < 10 && !stack.empty(); ++i) frame();
+}
 }
 
 void test_local_directory() {
@@ -216,7 +226,11 @@ void test_app_applies_saved_ui_scale(ImFont* font) {
     const auto config_dir = mrc::config_directory();
     mrc::save_appearance_settings(config_dir, {"", 1.4f});
     {
+        // The scale must apply from the App itself: startup no longer creates a
+        // Session that could do it.
         mrc::App app(font);
+        auto frame = [&] { ImGui::NewFrame(); app.draw(); ImGui::Render(); };
+        frame();
         if (std::abs(ImGui::GetStyle().FontScaleMain - 1.4f) > 0.001f)
             throw std::runtime_error("App did not apply the saved UI scale");
     }
@@ -362,9 +376,30 @@ void test_terminal_context_menu(ImFont* font) {
         close_open_popups();
         frame(); frame();
         auto& context = *ImGui::GetCurrentContext();
+        // Startup is the empty page; open one SSH tab (its dialog is dismissed
+        // immediately) so the terminal screen exists.
+        auto new_tab = [&] {
+            auto& bars = context.TabBars;
+            for (int index = 0; index < bars.GetMapSize(); ++index) {
+                auto* bar = bars.TryGetMapData(index);
+                if (!bar || bar->CurrFrameVisible != ImGui::GetFrameCount()) continue;
+                for (auto& tab : bar->Tabs)
+                    if (std::string_view(ImGui::TabBarGetTabName(bar, &tab)) == "+ New connection") {
+                        click(ImVec2(bar->BarRect.Min.x + tab.Offset + tab.Width * .5f,
+                                     (bar->BarRect.Min.y + bar->BarRect.Max.y) * .5f),
+                              ImGuiMouseButton_Left);
+                        return true;
+                    }
+            }
+            return false;
+        };
+        if (!new_tab()) throw std::runtime_error("New connection button not found");
+        dismiss_connection_dialog(frame);
         click(ImVec2(10, 10), ImGuiMouseButton_Right);
-        if (!context.OpenPopupStack.empty())
-            throw std::runtime_error("Terminal menu opened outside the terminal");
+        if (!context.OpenPopupStack.empty()) {
+            const char* name = context.OpenPopupStack[0].Window ? context.OpenPopupStack[0].Window->Name : "?";
+            throw std::runtime_error(std::string("Terminal menu opened outside the terminal: ") + name);
+        }
         ImGuiWindow* screen = nullptr;
         for (auto* window : context.Windows)
             if (window->Active && std::string_view(window->Name).find("Terminal screen") != std::string_view::npos)
@@ -446,8 +481,18 @@ void test_multiple_connection_tabs(ImFont* font, bool live_wsl = false) {
         throw std::runtime_error("Connection tab not found");
     };
     frame(); frame();
+    // Startup shows the empty start page: no tab and no dialog.
     if (!ImGui::GetCurrentContext()->OpenPopupStack.empty())
         throw std::runtime_error("Connection dialog opened on startup");
+    if (!app.host().empty() || connections()->Tabs.Size != 1)
+        throw std::runtime_error("Startup created a connection tab");
+    profile("first.example", "first");
+    click(tab_position("+ New connection"));
+    frame(); frame();
+    if (app.host() != "first.example")
+        throw std::runtime_error("First manual tab did not load the saved profile");
+    ImGui::ClosePopupToLevel(0, true);
+    frame(); frame();
     profile("second.example", "second");
     click(tab_position("+ New connection"));
     frame(); frame();
@@ -674,6 +719,11 @@ void test_live_connection_tabs(ImFont* font, int first_port, int second_port,
                    "Live terminal did not echo input");
     };
     frame(); frame();
+    // Startup is the empty page: open the first tab, whose connection dialog
+    // is dismissed (two frames for the popup-open delay) so the manual connect
+    // below mirrors the old flow.
+    click(tab_position("+ New connection"));
+    dismiss_connection_dialog(frame);
     if (!app.connect()) throw std::runtime_error("First tab rejected connection");
     wait_until([&] { return app.connected(); }, "First tab did not connect");
     send_marker("FIRST_TAB");
@@ -728,6 +778,11 @@ void test_identity_cleared_on_disconnect(ImFont* font) {
     mrc::App app(font);
     auto frame = [&] { ImGui::NewFrame(); app.draw(); ImGui::Render(); };
     frame();
+    // Startup is the tabless start page; open a session programmatically — the
+    // empty-state click path is covered by test_multiple_connection_tabs.
+    app.open_new_connection();
+    frame();
+    dismiss_connection_dialog(frame);
     if (app.host() != "127.0.0.1" || app.username() != "tester")
         throw std::runtime_error("Saved profile did not restore the connection fields");
     if (!app.connect()) throw std::runtime_error("Connection request was rejected");
@@ -772,9 +827,16 @@ void test_identity_cleared_on_disconnect(ImFont* font) {
         throw std::runtime_error("Connection dialog stayed open after disconnect");
     frame();
     if (ImGui::GetDrawData()->TotalVtxCount == 0) throw std::runtime_error("Disconnected view is blank");
-    // The cleared identity must not come back on a later start either.
+    // The cleared identity must not come back on a later start either. The
+    // start page is tabless, so the check only means something once a new
+    // session reads the saved profile.
     {
-        const mrc::App restarted(font);
+        mrc::App restarted(font);
+        auto restarted_frame = [&] { ImGui::NewFrame(); restarted.draw(); ImGui::Render(); };
+        restarted_frame();
+        restarted.open_new_connection();
+        restarted_frame();
+        dismiss_connection_dialog(restarted_frame);
         if (!restarted.host().empty() || !restarted.username().empty())
             throw std::runtime_error("Reloading the profile restored the previous host or username");
     }
@@ -938,26 +1000,45 @@ int main(int argc, char** argv) {
         close_open_popups();
         frame();
         auto& context = *ImGui::GetCurrentContext();
-        ImGuiTabBar* views = nullptr;
-        for (int index = 0; index < context.TabBars.GetMapSize(); ++index) {
-            auto* candidate = context.TabBars.TryGetMapData(index);
-            if (candidate && candidate->CurrFrameVisible == ImGui::GetFrameCount() && candidate->Tabs.Size == 2 &&
-                std::string_view(ImGui::TabBarGetTabName(candidate, &candidate->Tabs[0])) == "Terminal" &&
-                std::string_view(ImGui::TabBarGetTabName(candidate, &candidate->Tabs[1])) == "Files")
-                views = candidate;
-        }
+        // The view tabs live inside a session, and startup is the empty page,
+        // so click "+ New connection" first and dismiss its dialog.
+        // The view tabs live inside a session, and startup is the empty page,
+        // so open one first — without the connection dialog, which the other
+        // tests already cover through real clicks.
+        app.open_new_connection(false);
+        frame(); frame();
+        auto find_views = [&]() -> ImGuiTabBar* {
+            for (int index = 0; index < context.TabBars.GetMapSize(); ++index) {
+                auto* candidate = context.TabBars.TryGetMapData(index);
+                if (candidate && candidate->CurrFrameVisible == ImGui::GetFrameCount() && candidate->Tabs.Size == 2 &&
+                    std::string_view(ImGui::TabBarGetTabName(candidate, &candidate->Tabs[0])) == "Terminal" &&
+                    std::string_view(ImGui::TabBarGetTabName(candidate, &candidate->Tabs[1])) == "Files")
+                    return candidate;
+            }
+            return nullptr;
+        };
+        auto* views = find_views();
         if (!views) throw std::runtime_error("Expected terminal and file tabs");
+        // Re-measure after one settled frame (see open_tab note).
+        frame();
+        views = find_views();
+        if (!views) throw std::runtime_error("View tab bar vanished before measuring");
         auto& bar = *views;
         const auto expected = bar.Tabs[1].ID;
         const ImVec2 target{bar.BarRect.Min.x + bar.Tabs[1].Offset + bar.Tabs[1].Width / 2,
                             (bar.BarRect.Min.y + bar.BarRect.Max.y) / 2};
         io.AddMousePosEvent(target.x, target.y);
         frame();
+        // The pointer must stay valid: if the bar was recreated the struct
+        // address changes even when the ID survives, so resolve again.
+        views = find_views();
+        if (!views) throw std::runtime_error("View tab bar vanished before the click");
         io.AddMouseButtonEvent(0, true);
         frame();
         io.AddMouseButtonEvent(0, false);
         frame();
         frame();
+        bar = *find_views();
         if (bar.SelectedTabId != expected) throw std::runtime_error("File tab did not activate");
         io.DisplaySize = ImVec2(640, 480);
         frame();
