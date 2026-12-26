@@ -11,13 +11,26 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-14, macos-15, ubuntu-24.04]
+        os: [macos-15, ubuntu-24.04]
         preset: [system, bundled]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
         with:
           persist-credentials: false
+      - name: Select Xcode (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          # std::jthread/std::stop_token need the libc++ from Xcode 26+; the
+          # runner default (16.x) still gates them behind an experimental macro.
+          xcode=$(ls /Applications | grep -E '^Xcode_(2[6-9]|[3-9][0-9])' | sort -V | tail -1)
+          if [ -z "$xcode" ]; then
+            echo "No Xcode 26+ found on the image; available:"
+            ls /Applications | grep -E '^Xcode_' || true
+            exit 1
+          fi
+          sudo xcode-select -s "/Applications/$xcode/Contents/Developer"
+          xcodebuild -version
       - name: Prerequisites (macOS)
         if: runner.os == 'macOS'
         run: "brew install cmake ninja perl pkg-config openssl@3"
