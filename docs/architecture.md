@@ -330,5 +330,5 @@ FetchContent 构建固定版本 tarball**（SHA-256 校验）。`MRC_BUNDLED_*=O
 | 本地 PowerShell/WSL | ✓ (ConPTY) | ✗ | ✗ |
 | DPI 感知缩放 | ✓ (per-monitor) | 系统缩放 | 合成器缩放 |
 | 刷新回调重绘 | ✓ | 主循环 | 主循环（避免 configure 风暴） |
-| 字体扫描 | 系统+用户注册表/目录 | 固定候选 | 固定候选 |
+| 字体扫描 | 系统+用户注册表/目录 | 系统与用户字体目录 | `/usr/share/fonts`、`/usr/local/share/fonts`、`$XDG_DATA_HOME/fonts`（或 `~/.local/share/fonts`）、`~/.fonts` |
 | CI | 未纳入 workflow | macos-14/15 | ubuntu-24.04 (Xvfb 冒烟) |

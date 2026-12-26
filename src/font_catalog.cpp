@@ -34,15 +34,11 @@ std::string path_text(const std::filesystem::path& path) {
     const auto text = path.u8string();
     return {reinterpret_cast<const char*>(text.data()), text.size()};
 }
-#ifdef _WIN32
-// Only the Windows font scanner filters by extension; the catalog on other
-// platforms comes from fixed candidate lists that are existence-checked instead.
 bool font_extension(const std::filesystem::path& path) {
     auto ext = path_text(path.extension());
     std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
     return ext == ".ttf" || ext == ".ttc" || ext == ".otf";
 }
-#endif
 }
 
 bool supported_terminal_font(const std::filesystem::path& path) {
@@ -203,16 +199,63 @@ TerminalFontOptions terminal_font_options() {
     for (size_t i = 0; i < result.fonts.size(); ++i)
         if (duplicates[i]) result.fonts[i].name += " (" + path_text(result.fonts[i].path.parent_path()) + ")";
 #else
+// Scan the platform's system and per-user font directories, mirroring the
+// Windows registry scan. The Appearance combo filters by name, so a long list
+// stays usable; building it costs ~150 ms on a machine with thousands of
+// fonts, and it happens once per popup opening, not per frame.
+std::set<std::string> posix_seen;
+auto posix_add = [&](const std::filesystem::path& path) {
+    std::error_code ec;
+    if (!font_extension(path)) return;
+    const auto canonical = std::filesystem::canonical(path, ec);
+    if (ec || !std::filesystem::is_regular_file(canonical, ec) || ec) return;
+    if (!posix_seen.insert(canonical.native()).second || !supported_terminal_font(canonical)) return;
+    auto name = path_text(canonical.filename());
+    const auto dot = name.find_last_of('.');
+    result.fonts.push_back({dot == std::string::npos ? name : name.substr(0, dot), canonical});
+};
+std::vector<std::filesystem::path> posix_directories;
 #ifdef __APPLE__
-    const std::pair<const char*, const char*> candidates[] = {
-        {"Menlo", "/System/Library/Fonts/Menlo.ttc"}, {"Monaco", "/System/Library/Fonts/Monaco.ttf"}};
+posix_directories = {
+    "/System/Library/Fonts",
+    "/Library/Fonts",
+};
+if (const char* home = std::getenv("HOME"))
+    posix_directories.push_back(std::filesystem::path(home) / "Library" / "Fonts");
 #else
-    const std::pair<const char*, const char*> candidates[] = {
-        {"DejaVu Sans Mono", "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf"},
-        {"Liberation Mono", "/usr/share/fonts/truetype/liberation2/LiberationMono-Regular.ttf"}};
+posix_directories = {
+    "/usr/share/fonts",
+    "/usr/local/share/fonts",
+};
+if (const char* data = std::getenv("XDG_DATA_HOME"); data && *data)
+    posix_directories.push_back(std::filesystem::path(data) / "fonts");
+else if (const char* home = std::getenv("HOME"))
+    posix_directories.push_back(std::filesystem::path(home) / ".local" / "share" / "fonts");
+if (const char* home = std::getenv("HOME"))
+    posix_directories.push_back(std::filesystem::path(home) / ".fonts");
 #endif
-    for (const auto& [name, path] : candidates)
-        if (supported_terminal_font(path)) result.fonts.push_back({name, path});
+for (const auto& directory : posix_directories) {
+    std::error_code ec;
+    if (!std::filesystem::is_directory(directory, ec)) continue;
+    auto it = std::filesystem::recursive_directory_iterator(
+        directory, std::filesystem::directory_options::skip_permission_denied, ec);
+    if (ec) { result.warning = "Some font directories could not be read."; continue; }
+    const std::filesystem::recursive_directory_iterator end;
+    for (; it != end; it.increment(ec)) {
+        if (ec) { result.warning = "Some font directories could not be read."; ec.clear(); break; }
+        if (it.depth() > 4) { it.disable_recursion_pending(); continue; }
+        posix_add(it->path());
+    }
+}
+std::sort(result.fonts.begin(), result.fonts.end(), [](const auto& a, const auto& b) {
+    return a.name < b.name;
+});
+std::vector<bool> posix_duplicates(result.fonts.size());
+for (size_t i = 0; i < result.fonts.size(); ++i)
+    for (size_t j = i + 1; j < result.fonts.size(); ++j)
+        if (result.fonts[i].name == result.fonts[j].name) posix_duplicates[i] = posix_duplicates[j] = true;
+for (size_t i = 0; i < result.fonts.size(); ++i)
+    if (posix_duplicates[i]) result.fonts[i].name += " (" + path_text(result.fonts[i].path.parent_path()) + ")";
 #endif
     return result;
 }

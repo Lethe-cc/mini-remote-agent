@@ -326,6 +326,13 @@ end note
 签名，遍历表目录取 cmap/head/hhea/hmtx/glyf/loca/CFF，校验偏移长度不越界，检查 cmap 存在
 可用的 Unicode 子表（format 0/4/6/12/13）。这是基本格式校验，非对不可信字体的完整验证。
 
+Appearance 下拉框的候选列表由 `terminal_font_options()` 提供，三平台都做真实扫描：
+Windows 读注册表 + 字体目录；Linux 递归扫描 `/usr/share/fonts`、`/usr/local/share/fonts`、
+`$XDG_DATA_HOME/fonts`（未设时 `~/.local/share/fonts`）与 `~/.fonts`；macOS 扫描
+`/System/Library/Fonts`、`/Library/Fonts` 与 `~/Library/Fonts`。逐文件扩展名过滤 + sfnt
+校验 + canonical 去重，同名不同路径的条目在显示名后追加所在目录。列表只在下拉框首次
+展开时构建一次（约 75~155ms，本机 2600+ 字体实测），不在帧循环内。
+
 ## 6. 渲染帧与窗口缩放（main.cpp）
 
 见 [architecture.md §5](./architecture.md) 的固定帧顺序。要点：

@@ -155,6 +155,63 @@ void test_windows_font_catalog() {
 }
 #endif
 
+void test_posix_font_catalog() {
+    struct Fixture {
+        std::filesystem::path dir = std::filesystem::temp_directory_path() /
+            ("mrc-posix-fonts-" + std::to_string(std::random_device{}()));
+        std::string home, xdg_data;
+        ~Fixture() {
+            if (home.empty()) unset_environment_variable(user_home_environment);
+            else set_environment_variable(user_home_environment, home.c_str());
+            if (xdg_data.empty()) unset_environment_variable("XDG_DATA_HOME");
+            else set_environment_variable("XDG_DATA_HOME", xdg_data.c_str());
+            std::error_code ignored; std::filesystem::remove_all(dir, ignored);
+        }
+    } fixture;
+    fixture.home = std::getenv(user_home_environment) ? std::getenv(user_home_environment) : "";
+    if (const char* value = std::getenv("XDG_DATA_HOME")) fixture.xdg_data = value;
+    const auto system = mrc::terminal_font_options();
+    if (system.fonts.size() < 2)
+        throw std::runtime_error("System font scan found fewer than two fonts");
+    const auto source = std::find_if(system.fonts.begin(), system.fonts.end(), [](const auto& font) {
+        return font.path.extension() == ".ttf";
+    });
+    if (source == system.fonts.end()) throw std::runtime_error("No supported TrueType font found");
+    if (set_environment_variable(user_home_environment, fixture.dir.string().c_str()) != 0 ||
+        set_environment_variable("XDG_DATA_HOME", (fixture.dir / "data").string().c_str()) != 0)
+        throw std::runtime_error("Could not redirect the font directories");
+    // One candidate layout per platform: $XDG_DATA_HOME/fonts and ~/.fonts on
+    // Linux, ~/Library/Fonts on macOS. Populating all of them keeps the test
+    // identical across platforms.
+    const std::filesystem::path directories[] = {
+        fixture.dir / "data" / "fonts",
+        fixture.dir / ".fonts",
+        fixture.dir / "Library" / "Fonts"};
+    for (const auto& directory : directories) {
+        std::filesystem::create_directories(directory / "nested");
+        std::filesystem::copy_file(source->path, directory / "mrc-user-font.ttf");
+        std::filesystem::copy_file(source->path, directory / "nested" / "mrc-nested-font.ttf");
+        std::filesystem::copy_file(source->path, directory / "mrc-unsupported.fon");
+        { std::ofstream invalid(directory / "mrc-invalid.ttf", std::ios::binary); invalid << "not a font"; }
+    }
+    const auto options = mrc::terminal_font_options();
+    bool user_font = false, nested_font = false;
+    std::set<std::string> paths;
+    for (const auto& option : options.fonts) {
+        if (!paths.insert(option.path.native()).second)
+            throw std::runtime_error("Duplicate font path in the catalog");
+        if (option.path.filename() == "mrc-user-font.ttf") user_font = true;
+        if (option.path.filename() == "mrc-nested-font.ttf") nested_font = true;
+        const auto name = option.path.filename().string();
+        if (name == "mrc-unsupported.fon" || name == "mrc-invalid.ttf")
+            throw std::runtime_error("Unsupported or invalid font was offered");
+    }
+    if (!user_font || !nested_font)
+        throw std::runtime_error("User or nested font directory was not scanned");
+    std::cout << "POSIX font catalog found " << system.fonts.size()
+              << " system fonts and the user fixtures\n";
+}
+
 void test_app_applies_saved_ui_scale(ImFont* font) {
     const auto config_dir = mrc::config_directory();
     mrc::save_appearance_settings(config_dir, {"", 1.4f});
@@ -850,6 +907,8 @@ int main(int argc, char** argv) {
         test_appearance_settings_round_trip();
 #ifdef _WIN32
         test_windows_font_catalog();
+#else
+        test_posix_font_catalog();
 #endif
         test_terminal_font_covers_cjk();
         test_terminal_font_ranges_cover_prompt_icons();

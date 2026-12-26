@@ -51,6 +51,7 @@ ctest --preset system           # 默认 = terminal + app
 | `test_local_directory` | 后台扫描、排序、非法路径、**被取代请求**（最新请求胜出） |
 | `test_appearance_settings_round_trip` | `appearance.txt` 存读一致性与 scale 夹紧 |
 | `test_windows_font_catalog`（仅 Windows） | 字体扫描去重、扩展名过滤、非法文件拒绝 |
+| `test_posix_font_catalog`（仅 Linux/macOS） | 系统目录扫描出 ≥2 个字体；用户目录（`$XDG_DATA_HOME/fonts`、`~/.fonts`、`~/Library/Fonts`）与嵌套子目录命中 fixture；`.fon`/伪 ttf 被拒；路径去重 |
 | `test_app_applies_saved_ui_scale` | 从配置恢复 scale 并作用于 style |
 | `test_connection_dialog_layout` | 对话框可缩放、DPI/尺寸变化后不重置用户拖动尺寸、标题栏拖动 |
 | `test_terminal_context_menu` | 右键菜单 Copy/Paste 项与粘贴需连接态 |
