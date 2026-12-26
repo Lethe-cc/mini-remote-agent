@@ -55,6 +55,7 @@ ctest --preset system           # 默认 = terminal + app
 | `test_app_applies_saved_ui_scale` | 从配置恢复 scale 并作用于 style |
 | `test_connection_dialog_layout` | 对话框可缩放、DPI/尺寸变化后不重置用户拖动尺寸、标题栏拖动 |
 | `test_terminal_context_menu` | 右键菜单 Copy/Paste 项与粘贴需连接态 |
+| `test_start_page_recent_connections` | 开始页 Recent 列表点击 → 新建标签、预填身份、打开对话框；关对话框未连接 → 标签丢弃 |
 | `test_multiple_connection_tabs` | 启动无标签的开始页、**从未连接的标签随对话框关闭被丢弃**、多标签独立、关闭标签回到开始页（不自动补建）、先连接后断开的标签保留 |
 | `test_identity_cleared_on_disconnect` | 见下 |
 | `test_terminal_font_covers_cjk` | 真实字体含 `中` `国` 及制表符/希腊字符 |

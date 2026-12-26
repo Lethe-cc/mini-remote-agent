@@ -143,8 +143,10 @@ downloaded sources under `build/` are not source-controlled.
 
 1. The app starts on an empty start page: no session tab and no connection
    dialog. Click **+ New connection** in the tab bar to open the first tab with
-   its connection dialog; dismissing that dialog without ever starting a
-   connect removes the tab again. Choose a server from Saved server,
+   its connection dialog, or pick one of the **Recent connections** rows (the
+   saved server list, newest first) to open the dialog already filled in.
+   Dismissing a dialog without ever starting a connect removes its tab again.
+   Choose a server from Saved server,
    or enter its host,
    port, user and authentication details. Choosing an entry fills those fields;
    entries are saved when Connect is clicked. Host, port, username, auth mode

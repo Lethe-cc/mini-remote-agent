@@ -206,12 +206,17 @@ private:
         std::unique_ptr<Session> session;
     };
     void add_session(std::optional<LocalShell> local_shell = std::nullopt, std::string distribution = {},
-                     bool open_connection = false);
+                     bool open_connection = false, const Session::SavedConnection* preset = nullptr);
+    void load_recent();
     void refresh_wsl_distributions();
     struct WslCatalog;
     std::shared_ptr<WslCatalog> wsl_catalog_;
     void synchronize_appearance();
     std::vector<Tab> tabs_;
+    // Start-page shortcuts from saved_connections.txt; reloaded whenever the
+    // tab list becomes empty so freshly remembered servers show up.
+    std::vector<Session::SavedConnection> recent_;
+    bool recent_dirty_{true};
     size_t active_tab_{};
     uint64_t next_tab_id_{};
     uint64_t select_tab_{};

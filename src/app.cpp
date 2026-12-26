@@ -1255,11 +1255,47 @@ void App::refresh_wsl_distributions() {
     }
 }
 
-void App::add_session(std::optional<LocalShell> local_shell, std::string distribution, bool open_connection) {
+void App::add_session(std::optional<LocalShell> local_shell, std::string distribution, bool open_connection,
+                      const Session::SavedConnection* preset) {
     const uint64_t id = ++next_tab_id_;
     tabs_.push_back({id, std::make_unique<Session>(terminal_font_, local_shell, std::move(distribution))});
-    if (open_connection && !local_shell) tabs_.back().session->show_connection_ = true;
+    auto& session = *tabs_.back().session;
+    if (preset) {
+        set(session.host_, preset->host);
+        session.port_ = preset->port;
+        set(session.username_, preset->username);
+        session.authentication_ = preset->authentication;
+        set(session.key_, preset->key_path);
+        session.show_connection_ = open_connection;
+    }
+    else if (open_connection && !local_shell) session.show_connection_ = true;
     select_tab_ = id;
+}
+
+// saved_connections.txt is newest-first and shared by every Session, so the
+// start page can reuse it as the recent-connections list. The loader in
+// Session reports damage through error_; App keeps a quiet copy instead.
+void App::load_recent() {
+    recent_.clear();
+    std::ifstream stream(config_directory() / "saved_connections.txt");
+    if (!stream) return;
+    std::string line;
+    while (std::getline(stream, line)) {
+        if (line.empty()) continue;
+        std::istringstream record(line);
+        Session::SavedConnection connection;
+        if (!(record >> std::quoted(connection.host) >> connection.port >>
+              std::quoted(connection.username) >> connection.authentication >>
+              std::quoted(connection.key_path)))
+            return;
+        record >> std::ws;
+        if (!record.eof() || connection.host.empty() || connection.username.empty() ||
+            connection.port < 1 || connection.port > 65535 ||
+            (connection.authentication != 0 && connection.authentication != 1))
+            return;
+        recent_.push_back(std::move(connection));
+        if (recent_.size() >= 8) break;
+    }
 }
 
 void App::synchronize_appearance() {
@@ -1340,9 +1376,24 @@ void App::draw() {
         ImGui::EndTabBar();
     }
     if (tabs_.empty()) {
-        // Start page hint only: the "+ New connection" (and Windows "+ Local")
-        // trailing buttons in the tab bar above already create the sessions.
+        // Start page: the tab bar's trailing "+ New connection" (and Windows
+        // "+ Local") create sessions; below them, the most recently used
+        // servers open a pre-filled dialog with one click.
+        if (recent_dirty_) { load_recent(); recent_dirty_ = false; }
         ImGui::TextDisabled("No connection");
+        if (!recent_.empty()) {
+            ImGui::Spacing();
+            ImGui::TextUnformatted("Recent connections");
+            for (const auto& connection : recent_) {
+                const auto label = connection.username + " @ " + connection.host + ":" +
+                                   std::to_string(connection.port);
+                if (ImGui::Selectable(label.c_str())) {
+                    add_session(std::nullopt, {}, true, &connection);
+                    recent_dirty_ = true;
+                }
+                tooltip("Open the connection dialog pre-filled; nothing connects until you press Connect");
+            }
+        }
     }
     synchronize_appearance();
     ImGui::End();
@@ -1351,6 +1402,7 @@ void App::draw() {
         tabs_.erase(tabs_.begin() + static_cast<std::ptrdiff_t>(*closed));
         // Closing the last tab leaves the start page; no tab is recreated.
         if (!tabs_.empty()) active_tab_ = std::min(*closed, tabs_.size() - 1);
+        else recent_dirty_ = true;
     }
     // Discard tabs whose connection dialog was dismissed without ever
     // connecting: they were created by a click on "+ New connection" and are
@@ -1358,6 +1410,7 @@ void App::draw() {
     const bool discarded = std::erase_if(tabs_, [](const Tab& tab) {
         return tab.session->discard_requested_;
     }) > 0;
+    if (discarded && tabs_.empty()) recent_dirty_ = true;
     if (discarded) {
         if (tabs_.empty()) active_tab_ = 0;
         else active_tab_ = std::min(active_tab_, tabs_.size() - 1);

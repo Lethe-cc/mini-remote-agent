@@ -428,6 +428,58 @@ void test_terminal_context_menu(ImFont* font) {
     std::cout << "Terminal context menu copies and disables paste while disconnected\n";
 }
 
+void test_start_page_recent_connections(ImFont* font) {
+    const auto config_dir = mrc::config_directory();
+    std::filesystem::create_directories(config_dir);
+    {
+        std::ofstream history(config_dir / "saved_connections.txt");
+        history << std::quoted(std::string("recent.test")) << " 2222 "
+                << std::quoted(std::string("alice")) << " 1 "
+                << std::quoted(std::string("/keys/alice")) << '\n';
+        history << std::quoted(std::string("older.test")) << " 22 "
+                << std::quoted(std::string("bob")) << " 0 \"\"\n";
+    }
+    mrc::App app(font);
+    auto& io = ImGui::GetIO();
+    auto frame = [&] { ImGui::NewFrame(); app.draw(); ImGui::Render(); };
+    auto click = [&](ImVec2 position) {
+        io.AddMousePosEvent(position.x, position.y); frame();
+        io.AddMouseButtonEvent(0, true); frame();
+        io.AddMouseButtonEvent(0, false); frame(); frame();
+    };
+    frame(); frame();
+    // Click the first recent row. Layout inside the main window:
+    // "No connection", Spacing, "Recent connections", then one Selectable per
+    // entry; measure from the window's content start instead of guessing.
+    auto* main_window = ImGui::FindWindowByName("Mini Remote Client");
+    if (!main_window) throw std::runtime_error("Main window not found");
+    const float line = ImGui::GetTextLineHeightWithSpacing();
+    const float spacing = ImGui::GetStyle().ItemSpacing.y;
+    auto& bars = ImGui::GetCurrentContext()->TabBars;
+    ImGuiTabBar* bar = nullptr;
+    for (int index = 0; index < bars.GetMapSize(); ++index) {
+        auto* candidate = bars.TryGetMapData(index);
+        if (candidate && candidate->CurrFrameVisible == ImGui::GetFrameCount()) bar = candidate;
+    }
+    if (!bar) throw std::runtime_error("Connections tab bar not found");
+    // Below the bar: "No connection", Spacing, "Recent connections", rows.
+    const float rows_top = bar->BarRect.Max.y + spacing + line + spacing + line;
+    const ImVec2 first_row{main_window->WorkRect.Min.x + 40, rows_top + line * .5f};
+    click(first_row);
+    frame(); frame();
+    if (app.session_count() != 1) throw std::runtime_error("Recent click did not create a tab");
+    if (app.host() != "recent.test" || app.username() != "alice")
+        throw std::runtime_error("Recent click did not prefill the saved identity: " +
+                                 app.host() + "/" + app.username());
+    if (ImGui::GetCurrentContext()->OpenPopupStack.empty())
+        throw std::runtime_error("Recent click did not open the connection dialog");
+    close_open_popups();
+    frame(); frame();
+    if (app.session_count() != 0)
+        throw std::runtime_error("Dialog dismissed without connecting should discard the tab");
+    std::cout << "Start page recent connections prefill the connection dialog\n";
+}
+
 void test_multiple_connection_tabs(ImFont* font, bool live_wsl = false) {
     const auto config_dir = mrc::config_directory();
     std::filesystem::create_directories(config_dir);
@@ -1004,6 +1056,7 @@ int main(int argc, char** argv) {
         test_terminal_font_ranges_cover_prompt_icons();
         test_icon_font_merge();
         test_app_applies_saved_ui_scale(font);
+        test_start_page_recent_connections(font);
         test_connection_dialog_layout(font);
         test_terminal_context_menu(font);
         test_multiple_connection_tabs(font);
