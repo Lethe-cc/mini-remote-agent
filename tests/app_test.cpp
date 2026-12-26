@@ -376,25 +376,11 @@ void test_terminal_context_menu(ImFont* font) {
         close_open_popups();
         frame(); frame();
         auto& context = *ImGui::GetCurrentContext();
-        // Startup is the empty page; open one SSH tab (its dialog is dismissed
-        // immediately) so the terminal screen exists.
-        auto new_tab = [&] {
-            auto& bars = context.TabBars;
-            for (int index = 0; index < bars.GetMapSize(); ++index) {
-                auto* bar = bars.TryGetMapData(index);
-                if (!bar || bar->CurrFrameVisible != ImGui::GetFrameCount()) continue;
-                for (auto& tab : bar->Tabs)
-                    if (std::string_view(ImGui::TabBarGetTabName(bar, &tab)) == "+ New connection") {
-                        click(ImVec2(bar->BarRect.Min.x + tab.Offset + tab.Width * .5f,
-                                     (bar->BarRect.Min.y + bar->BarRect.Max.y) * .5f),
-                              ImGuiMouseButton_Left);
-                        return true;
-                    }
-            }
-            return false;
-        };
-        if (!new_tab()) throw std::runtime_error("New connection button not found");
-        dismiss_connection_dialog(frame);
+        // Startup is the empty page; open one SSH tab without the dialog (a
+        // dialog dismissed without connecting discards its tab) so the
+        // terminal screen exists.
+        app.open_new_connection(false);
+        frame(); frame();
         click(ImVec2(10, 10), ImGuiMouseButton_Right);
         if (!context.OpenPopupStack.empty()) {
             const char* name = context.OpenPopupStack[0].Window ? context.OpenPopupStack[0].Window->Name : "?";
@@ -478,48 +464,64 @@ void test_multiple_connection_tabs(ImFont* font, bool live_wsl = false) {
                               (bar->BarRect.Min.y + bar->BarRect.Max.y) * .5f);
             }
         }
-        throw std::runtime_error("Connection tab not found");
+        std::string names;
+        for (auto& t : bar->Tabs) names += std::string(ImGui::TabBarGetTabName(bar, &t)) + " | ";
+        throw std::runtime_error(std::string("Connection tab not found: looking for [") + name + "] have " + names);
     };
     frame(); frame();
     // Startup shows the empty start page: no tab and no dialog.
     if (!ImGui::GetCurrentContext()->OpenPopupStack.empty())
         throw std::runtime_error("Connection dialog opened on startup");
-    if (!app.host().empty() || connections()->Tabs.Size != 1)
+    auto session_tab_items = [&] {
+        size_t count = 0;
+        for (auto& tab : connections()->Tabs)
+            if (std::string_view(ImGui::TabBarGetTabName(connections(), &tab))
+                    .find("###connection-") != std::string_view::npos) ++count;
+        return count;
+    };
+    if (!app.host().empty() || session_tab_items() != 0)
         throw std::runtime_error("Startup created a connection tab");
+    // Profile A: the clicked tab loads it; two later tabs snapshot it as their
+    // identity (discards and additions settle at frame end, so profile writes
+    // must happen outside the frame that creates a session).
     profile("first.example", "first");
     click(tab_position("+ New connection"));
     frame(); frame();
     if (app.host() != "first.example")
         throw std::runtime_error("First manual tab did not load the saved profile");
-    ImGui::ClosePopupToLevel(0, true);
-    frame(); frame();
-    profile("second.example", "second");
-    click(tab_position("+ New connection"));
-    frame(); frame();
-    if (app.host() != "second.example") throw std::runtime_error("New connection tab was not selected");
     if (ImGui::GetCurrentContext()->OpenPopupStack.empty())
         throw std::runtime_error("New connection did not open its connection dialog");
-    ImGui::ClosePopupToLevel(0, true);
+    // Dismissing the dialog without ever connecting must drop the tab again.
+    close_open_popups();
     frame(); frame();
-    click(tab_position("first.example"));
-    if (app.host() != "first.example" || app.username() != "first")
-        throw std::runtime_error("Switching tabs lost the first connection identity");
+    if (app.session_count() != 0 || !app.host().empty())
+        throw std::runtime_error("Never-connected tab survived closing its dialog");
+    if (session_tab_items() != 0)
+        throw std::runtime_error("Discarded tab left a stale tab item");
+    profile("second.example", "second");
+    frame();
+    app.open_new_connection(false);
+    frame();
+    profile("first.example", "first");
+    frame();
+    app.open_new_connection(false);
+    frame(); frame();
+    if (app.host() != "first.example") throw std::runtime_error("New connection tab was not selected");
     click(tab_position("second.example"));
     if (app.host() != "second.example" || app.username() != "second")
         throw std::runtime_error("Switching tabs lost the second connection identity");
-    app.disconnect();
-    frame();
     click(tab_position("first.example"));
     if (app.host() != "first.example" || app.username() != "first")
+        throw std::runtime_error("Switching tabs lost the first connection identity");
+    // Disconnect forgets the identity, renaming the tab to the placeholder;
+    // the untouched tab must keep its connection state.
+    app.disconnect();
+    frame();
+    click(tab_position("second.example"));
+    if (app.host() != "second.example" || app.username() != "second")
         throw std::runtime_error("Disconnecting one tab affected another");
     click(tab_position("New connection###", true));
-    if (connections()->Tabs.Size !=
-#ifdef _WIN32
-        3
-#else
-        2
-#endif
-        || app.host() != "first.example")
+    if (session_tab_items() != 1 || app.host() != "second.example" || app.username() != "second")
         throw std::runtime_error("Closing one tab affected another connection");
 #ifdef _WIN32
     click(tab_position("+ Local"));
@@ -567,7 +569,7 @@ void test_multiple_connection_tabs(ImFont* font, bool live_wsl = false) {
     }
     click(tab_position("PowerShell", true));
     frame();
-    if (app.host() != "first.example")
+    if (app.host() != "second.example")
         throw std::runtime_error("Closing local terminal affected SSH tab");
     if (live_wsl) {
         const auto catalog = mrc::installed_wsl_distributions();
@@ -621,9 +623,9 @@ void test_multiple_connection_tabs(ImFont* font, bool live_wsl = false) {
 #else
     (void)live_wsl;
 #endif
-    click(tab_position("first.example", true));
+    click(tab_position("second.example", true));
     frame(); frame();
-    if (!ImGui::GetCurrentContext()->OpenPopupStack.empty() || !app.host().empty())
+    if (!ImGui::GetCurrentContext()->OpenPopupStack.empty() || app.session_count() != 0 || !app.host().empty())
         throw std::runtime_error("Closing the last tab unexpectedly opened a connection dialog");
 #ifdef _WIN32
     click(tab_position("+ Local"));
@@ -642,8 +644,14 @@ void test_multiple_connection_tabs(ImFont* font, bool live_wsl = false) {
     frame(); frame();
     if (ImGui::GetCurrentContext()->OpenPopupStack.empty())
         throw std::runtime_error("Cannot create an SSH session from empty state");
+    // Connect once (the fake host fails in the background) so the disconnect
+    // below keeps the tab; a never-connected tab would be discarded instead.
+    app.connect();
+    frame();
     app.disconnect();
     frame(); frame();
+    if (app.session_count() != 1)
+        throw std::runtime_error("Connected-then-disconnected tab was discarded");
     if (!ImGui::GetCurrentContext()->OpenPopupStack.empty())
         throw std::runtime_error("Disconnect left the connection dialog open");
     const auto* bar = connections();
@@ -719,20 +727,22 @@ void test_live_connection_tabs(ImFont* font, int first_port, int second_port,
                    "Live terminal did not echo input");
     };
     frame(); frame();
-    // Startup is the empty page: open the first tab, whose connection dialog
-    // is dismissed (two frames for the popup-open delay) so the manual connect
-    // below mirrors the old flow.
+    // Startup is the empty page: open the first tab and connect from its
+    // creation dialog — connecting first matters because dismissing that
+    // dialog without ever connecting discards the tab.
     click(tab_position("+ New connection"));
-    dismiss_connection_dialog(frame);
+    frame(); frame();
     if (!app.connect()) throw std::runtime_error("First tab rejected connection");
+    dismiss_connection_dialog(frame);
     wait_until([&] { return app.connected(); }, "First tab did not connect");
     send_marker("FIRST_TAB");
     profile(second_port);
     click(tab_position("+ New connection"));
     frame(); frame();
-    ImGui::ClosePopupToLevel(0, true);
-    frame();
+    // Connect before dismissing: closing a never-connected dialog discards its tab.
     if (!app.connect()) throw std::runtime_error("Second tab rejected connection");
+    close_open_popups();
+    frame();
     wait_until([&] { return app.connected(); }, "Second tab did not connect");
     send_marker("SECOND_TAB");
     if (app.terminal_text().find("FIRST_TAB") != std::string::npos)
@@ -782,10 +792,12 @@ void test_identity_cleared_on_disconnect(ImFont* font) {
     // empty-state click path is covered by test_multiple_connection_tabs.
     app.open_new_connection();
     frame();
-    dismiss_connection_dialog(frame);
     if (app.host() != "127.0.0.1" || app.username() != "tester")
         throw std::runtime_error("Saved profile did not restore the connection fields");
     if (!app.connect()) throw std::runtime_error("Connection request was rejected");
+    // The dialog must not be dismissed before connecting: a never-connected
+    // dialog discards its tab.
+    dismiss_connection_dialog(frame);
     // Nothing listens on port 1, so both workers fail and close the session.
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
     while (std::chrono::steady_clock::now() < deadline && (!app.host().empty() || !app.username().empty())) {
@@ -834,9 +846,10 @@ void test_identity_cleared_on_disconnect(ImFont* font) {
         mrc::App restarted(font);
         auto restarted_frame = [&] { ImGui::NewFrame(); restarted.draw(); ImGui::Render(); };
         restarted_frame();
-        restarted.open_new_connection();
-        restarted_frame();
-        dismiss_connection_dialog(restarted_frame);
+        // Skip the dialog entirely: a dismissed never-connected dialog would
+        // discard the tab, and this check is about the loaded profile fields.
+        restarted.open_new_connection(false);
+        restarted_frame(); restarted_frame();
         if (!restarted.host().empty() || !restarted.username().empty())
             throw std::runtime_error("Reloading the profile restored the previous host or username");
     }

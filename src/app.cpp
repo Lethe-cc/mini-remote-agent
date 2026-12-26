@@ -416,6 +416,8 @@ bool Session::connect() {
         else { config.private_key = key_.data(); config.passphrase = passphrase_.data(); }
         config.known_hosts = config_dir_ / "known_hosts";
         remote_.connect(std::move(config));
+        connected_once_ = true;
+        discard_requested_ = false;
         wipe(password_); wipe(passphrase_);
         return true;
     } catch (const std::exception& exception) {
@@ -759,7 +761,13 @@ void Session::connection_dialog() {
     // must wipe the entered secrets exactly like the old bottom Close button did.
     const bool was_open = connection_open_;
     if (!ImGui::BeginPopupModal("Connection settings", &connection_open_, ImGuiWindowFlags_HorizontalScrollbar)) {
-        if (was_open) { wipe(password_); wipe(passphrase_); }
+        if (was_open) {
+            wipe(password_); wipe(passphrase_);
+            // A dialog dismissed without ever starting a connect leaves no
+            // reason for the tab to exist; App::draw drops it. A failed
+            // Connect keeps the dialog open, so it never reaches here.
+            if (!connected_once_) discard_requested_ = true;
+        }
         return;
     }
     if (close_settings_dialog_) {
@@ -1376,6 +1384,16 @@ void App::draw() {
         tabs_.erase(tabs_.begin() + static_cast<std::ptrdiff_t>(*closed));
         // Closing the last tab leaves the start page; no tab is recreated.
         if (!tabs_.empty()) active_tab_ = std::min(*closed, tabs_.size() - 1);
+    }
+    // Discard tabs whose connection dialog was dismissed without ever
+    // connecting: they were created by a click on "+ New connection" and are
+    // dead weight once the user opted out of that flow.
+    const bool discarded = std::erase_if(tabs_, [](const Tab& tab) {
+        return tab.session->discard_requested_;
+    }) > 0;
+    if (discarded) {
+        if (tabs_.empty()) active_tab_ = 0;
+        else active_tab_ = std::min(active_tab_, tabs_.size() - 1);
     }
     if (add) add_session(std::nullopt, {}, true);
     if (add_local) add_session(add_local, std::move(distribution));

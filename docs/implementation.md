@@ -234,10 +234,13 @@ stop
 
 `Done` 会顺带 `refresh_local()` 与刷新远端目录，让传输完成后两端列表即时反映。
 
-### 3.1 断连与身份遗忘
+### 3.1 断连、身份遗忘与空标签丢弃
 
 `disconnect()` 关闭连接、清文件列表/传输、清 prompt 队列，并调 `clear_terminal_view()`
-（`terminal_.reset()` + 复位滚动/选区）。`forget_identity()` 较精细：只有当磁盘 profile
+（`terminal_.reset()` + 复位滚动/选区）。未发起过连接的标签（`connected_once_ == false`）在连接对话框以任意方式关闭
+（标题栏 ✕ / 断连自动关闭）时置 `discard_requested_`，`App::draw` 帧末统一
+`std::erase_if` 移除并夹紧 `active_tab_`；Connect 成功或后台失败都算"发起过"，
+标签保留以便查看错误与重试。`forget_identity()` 较精细：只有当磁盘 profile
 确实等于当前 host/user/port 时才重写清空——避免误删他人/其它标签保存的身份；写失败则
 删除陈旧 profile。断开对话框自动关闭（`close_settings_dialog_=true`）。
 

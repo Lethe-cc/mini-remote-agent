@@ -150,6 +150,10 @@ private:
     bool close_settings_dialog_{};
     bool terminal_connected_{};
     bool files_connected_{};
+    // A tab whose connection dialog was dismissed without ever starting a
+    // connect is dropped by App::draw instead of lingering as a dead tab.
+    bool connected_once_{};
+    bool discard_requested_{};
     std::string terminal_status_{"Disconnected"};
     std::string files_status_{"Disconnected"};
     std::string error_;

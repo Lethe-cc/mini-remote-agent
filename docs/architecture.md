@@ -106,6 +106,9 @@ MRC 自身不解析 ANSI：终端仿真完全委托给 libvterm，见 [implement
   构造 `App` 时**不创建任何标签**：启动后显示无会话的开始页（"No connection" + 新建按钮），
   用户通过 **+ New connection**（Windows 上还有 **+ Local**）显式建立会话。关闭标签调用该
   `Session::disconnect()` 后从 `tabs_` 移除；关到最后一个同样回到开始页，不再自动补建。
+  新建标签会立刻打开连接对话框，若对话框被关掉而**从未发起过连接**，该标签随即被
+  `App::draw` 丢弃（`Session::discard_requested_`），回到开始页——失败的 Connect 尝试除外，
+  它会保留对话框供修改。
 - `Session` 内嵌（非指针）`Remote remote_` 与 `Terminal terminal_`，并可选持有
   `std::unique_ptr<AsyncLocalTerminal>`。一个 `Session` 即一套完全独立的连接状态：
   主机、认证、终端屏幕、两端文件列表、传输队列、各类 prompt 队列都在此内。
