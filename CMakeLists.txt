@@ -120,4 +120,12 @@ if(MRC_BUILD_APP)
     endif()
   endif()
   install(TARGETS mini-remote-client RUNTIME DESTINATION bin)
+  if(UNIX AND NOT APPLE)
+    # Wayland compositors and X11 taskbars resolve the window icon through the
+    # desktop entry whose id matches GLFW_WAYLAND_APP_ID / WM_CLASS.
+    install(FILES assets/mini-remote-client.desktop
+      DESTINATION share/applications)
+    install(FILES assets/mini-remote-client.png
+      DESTINATION share/icons/hicolor/256x256/apps)
+  endif()
 endif()

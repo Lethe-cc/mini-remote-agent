@@ -103,8 +103,8 @@ MRC 自身不解析 ANSI：终端仿真完全委托给 libvterm，见 [implement
 - `main` 持有 GLFW `window`、ImGui context 和唯一的 `App app`。字体在 `App` 构造前由
   `mrc::load_terminal_font()` 生成并传入，作为默认 `terminal_font_`。
 - `App` 持有 `std::vector<Tab>`，每个 `Tab` 有一个自增 `id` 与 `std::unique_ptr<Session>`。
-  构造 `App` 时**不创建任何标签**：启动后显示无会话的开始页（"No connection" + 新建按钮），
-  用户通过 **+ New connection**（Windows 上还有 **+ Local**）显式建立会话。关闭标签调用该
+  构造 `App` 时**不创建任何标签**：启动后显示无会话的开始页（仅 "No connection" 提示），
+  用户通过标签栏尾部的 **+ New connection**（Windows 上还有 **+ Local**）显式建立会话。关闭标签调用该
   `Session::disconnect()` 后从 `tabs_` 移除；关到最后一个同样回到开始页，不再自动补建。
   新建标签会立刻打开连接对话框，若对话框被关掉而**从未发起过连接**，该标签随即被
   `App::draw` 丢弃（`Session::discard_requested_`），回到开始页——失败的 Connect 尝试除外，

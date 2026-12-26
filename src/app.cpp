@@ -1340,42 +1340,9 @@ void App::draw() {
         ImGui::EndTabBar();
     }
     if (tabs_.empty()) {
-        // Start page: no session exists yet, so the header row and the two
-        // creation buttons are the only actionable content.
+        // Start page hint only: the "+ New connection" (and Windows "+ Local")
+        // trailing buttons in the tab bar above already create the sessions.
         ImGui::TextDisabled("No connection");
-        ImGui::Spacing();
-        if (ImGui::Button("New SSH connection")) add = true;
-#ifdef _WIN32
-        ImGui::SameLine();
-        if (ImGui::Button("New local terminal")) {
-            refresh_wsl_distributions();
-            ImGui::OpenPopup("Local terminals");
-        }
-        if (ImGui::BeginPopup("Local terminals")) {
-            if (ImGui::MenuItem("PowerShell")) add_local = LocalShell::PowerShell;
-            if (ImGui::BeginMenu("WSL distributions")) {
-                WslDistributions options;
-                bool loading = false;
-                {
-                    std::lock_guard lock(wsl_catalog_->mutex);
-                    options = wsl_catalog_->result;
-                    loading = wsl_catalog_->loading;
-                }
-                if (loading) ImGui::TextDisabled("Loading...");
-                else {
-                    if (options.names.empty()) ImGui::TextDisabled("No registered distributions found");
-                    if (!options.error.empty()) ImGui::TextWrapped("%s", options.error.c_str());
-                    for (const auto& name : options.names) {
-                        ImGui::PushID(name.c_str());
-                        if (ImGui::MenuItem(name.c_str())) { add_local = LocalShell::Wsl; distribution = name; }
-                        ImGui::PopID();
-                    }
-                }
-                ImGui::EndMenu();
-            }
-            ImGui::EndPopup();
-        }
-#endif
     }
     synchronize_appearance();
     ImGui::End();

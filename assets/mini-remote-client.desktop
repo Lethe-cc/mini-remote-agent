@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Mini Remote Client
+GenericName=SSH terminal and SFTP client
+Comment=Minimal remote client with SSH terminal, SFTP transfers and local terminals
+Exec=mini-remote-client %u
+Icon=mini-remote-client
+Terminal=false
+Categories=Network;RemoteAccess;TerminalEmulator;
+StartupWMClass=mini-remote-client

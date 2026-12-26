@@ -1,4 +1,5 @@
 #include "app.hpp"
+#include "window_icon_data.hpp"
 #include <GLFW/glfw3.h>
 #if __has_include(<backends/imgui_impl_glfw.h>)
 #include <backends/imgui_impl_glfw.h>
@@ -136,6 +137,13 @@ static int run_application(int argc, char** argv) {
     glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 3);
     glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 2);
     glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
+#ifndef _WIN32
+    // The desktop environment resolves the taskbar/alt-tab icon from this id
+    // via mini-remote-client.desktop; X11 uses it as WM_CLASS as well.
+    glfwWindowHintString(GLFW_X11_CLASS_NAME, "mini-remote-client");
+    glfwWindowHintString(GLFW_X11_INSTANCE_NAME, "mini-remote-client");
+    glfwWindowHintString(GLFW_WAYLAND_APP_ID, "mini-remote-client");
+#endif
 #ifdef __APPLE__
     glfwWindowHint(GLFW_OPENGL_FORWARD_COMPAT, GL_TRUE);
 #endif
@@ -143,6 +151,15 @@ static int run_application(int argc, char** argv) {
     if (!window) { glfwTerminate(); return 1; }
 #ifdef _WIN32
     set_window_icon(window);
+#else
+    // Wayland forbids client-side window icons (the compositor maps the app id
+    // to a .desktop icon), and glfwSetWindowIcon would raise an error there.
+    if (glfwGetPlatform() == GLFW_PLATFORM_X11) {
+        GLFWimage image{static_cast<int>(mrc::window_icon_size),
+                        static_cast<int>(mrc::window_icon_size),
+                        const_cast<unsigned char*>(mrc::window_icon_rgba)};
+        glfwSetWindowIcon(window, 1, &image);
+    }
 #endif
     glfwSetWindowSizeLimits(window, 640, 480, GLFW_DONT_CARE, GLFW_DONT_CARE);
     glfwMakeContextCurrent(window);
