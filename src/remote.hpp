@@ -9,6 +9,10 @@
 #include <string>
 #include <thread>
 #include <vector>
+// libc++ (Apple Clang) declares std::jthread and std::stop_token only in
+// <stop_token>; libstdc++ pulls them in through <thread>. Include it
+// explicitly so both standard libraries compile.
+#include <stop_token>
 
 namespace mrc {
 struct ConnectionConfig {
