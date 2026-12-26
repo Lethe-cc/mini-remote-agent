@@ -309,7 +309,22 @@ void test_connection_dialog_layout(ImFont* font) {
             if (window->Pos.x < before_pos.x + 30.f || window->Pos.y < before_pos.y + 15.f)
                 throw std::runtime_error("Connection dialog position was reset after moving");
         }
-        ImGui::ClosePopupToLevel(0, true);
+        // The title bar must offer the standard close button and clicking it
+        // must dismiss the modal (the old bottom Close button was removed).
+        if (!window->HasCloseButton)
+            throw std::runtime_error("Connection dialog title bar has no close button");
+        auto& ctx = *ImGui::GetCurrentContext();
+        const float button_size = ctx.FontSize;
+        const ImVec2 cross{window->Pos.x + window->Size.x - ctx.Style.FramePadding.x - button_size * .5f,
+                           window->Pos.y + window->TitleBarHeight * .5f};
+        io.AddMousePosEvent(cross.x, cross.y); frame();
+        io.AddMouseButtonEvent(0, true); frame();
+        io.AddMouseButtonEvent(0, false); frame();
+        // The cross clears *p_open while the title bar renders, and the popup
+        // only closes on the following frame.
+        frame(); frame();
+        if (window->Active) throw std::runtime_error("Title bar close button did not dismiss the dialog");
+        close_open_popups();
         frame();
     };
     run_case(ImVec2(1800, 1200), true);

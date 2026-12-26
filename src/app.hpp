@@ -137,6 +137,16 @@ private:
     int authentication_{};
     bool show_connection_{};
     bool show_appearance_{};
+    // p_open pointers for the modal title bar close buttons. The *_handled_
+    // flags mark dismissals that were a button click, so the fallback action
+    // only runs for the cross, Escape and other external closes.
+    bool connection_open_{};
+    bool appearance_open_{};
+    bool trust_open_{};
+    bool trust_handled_{};
+    bool replace_open_{};
+    bool replace_handled_{};
+    bool file_action_open_{};
     bool close_settings_dialog_{};
     bool terminal_connected_{};
     bool files_connected_{};

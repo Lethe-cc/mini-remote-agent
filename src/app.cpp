@@ -658,10 +658,13 @@ void Session::apply_ui_scale() {
 void Session::appearance_dialog() {
     if (show_appearance_) {
         ImGui::OpenPopup("Appearance");
+        appearance_open_ = true;
         show_appearance_ = false;
     }
     modal_layout(560);
-    if (!ImGui::BeginPopupModal("Appearance", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) return;
+    // The p_open argument draws the title bar close button; the redundant
+    // bottom Close button was removed in favour of it.
+    if (!ImGui::BeginPopupModal("Appearance", &appearance_open_, ImGuiWindowFlags_AlwaysAutoResize)) return;
 
     const std::string current_font = terminal_font_path_.empty()
         ? "System default"
@@ -721,7 +724,6 @@ void Session::appearance_dialog() {
             error_ = exception.what();
         }
     }
-    if (ImGui::Button("Close")) ImGui::CloseCurrentPopup();
     ImGui::EndPopup();
 }
 void Session::connection_dialog() {
@@ -729,6 +731,7 @@ void Session::connection_dialog() {
         load_saved_connections();
         close_settings_dialog_ = false;
         ImGui::OpenPopup("Connection settings");
+        connection_open_ = true;
         show_connection_ = false;
     }
     const auto* viewport = ImGui::GetMainViewport();
@@ -747,7 +750,13 @@ void Session::connection_dialog() {
     ImGui::SetNextWindowSize(ImVec2(std::min(initial_width, max_size.x),
                                    std::min(initial_height, max_size.y)), ImGuiCond_Appearing);
     ImGui::SetNextWindowSizeConstraints(ImVec2(1, 1), max_size);
-    if (!ImGui::BeginPopupModal("Connection settings", nullptr, ImGuiWindowFlags_HorizontalScrollbar)) return;
+    // Closing through the title bar (or Connect / the disconnect auto-close)
+    // must wipe the entered secrets exactly like the old bottom Close button did.
+    const bool was_open = connection_open_;
+    if (!ImGui::BeginPopupModal("Connection settings", &connection_open_, ImGuiWindowFlags_HorizontalScrollbar)) {
+        if (was_open) { wipe(password_); wipe(passphrase_); }
+        return;
+    }
     if (close_settings_dialog_) {
         close_settings_dialog_ = false;
         ImGui::CloseCurrentPopup();
@@ -789,17 +798,12 @@ void Session::connection_dialog() {
     }
     ImGui::PopItemWidth();
     const bool valid = host_[0] && username_[0] && port_ > 0 && port_ <= 65535 && (authentication_ == 0 || key_[0]);
-    const float buttons_width = ImGui::CalcTextSize("Connect").x + ImGui::CalcTextSize("Close").x +
-                                style.FramePadding.x * 4.f + style.ItemSpacing.x;
-    const bool buttons_fit = ImGui::GetContentRegionAvail().x >= buttons_width;
     ImGui::BeginDisabled(!valid);
     if (ImGui::Button("Connect")) {
         if (connect()) ImGui::CloseCurrentPopup();
     }
     ImGui::EndDisabled();
     ImGui::EndDisabled();
-    if (buttons_fit) ImGui::SameLine();
-    if (ImGui::Button("Close")) { wipe(password_); wipe(passphrase_); ImGui::CloseCurrentPopup(); }
     ImGui::EndPopup();
 }
 
@@ -1097,31 +1101,51 @@ void Session::transfer_view() {
     ImGui::EndTable();
 }
 void Session::dialogs() {
-    if (!host_prompts_.empty() && !ImGui::IsPopupOpen("Trust host key")) ImGui::OpenPopup("Trust host key");
+    // The p_open pointers add the standard title bar close button. Every
+    // dismissal that is not a button click must fall back to the dialog's
+    // neutral/cancelling action, otherwise a worker stays blocked on a
+    // decision nobody will answer. `*_handled_` distinguishes a button click
+    // (which already applied its own action) from the title bar cross.
     modal_layout(640);
-    if (ImGui::BeginPopupModal("Trust host key", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+    const bool trust_was_open = trust_open_;
+    if (ImGui::BeginPopupModal("Trust host key", &trust_open_, ImGuiWindowFlags_AlwaysAutoResize)) {
         ImGui::TextWrapped("%s", host_prompts_.empty() ? "Connection cancelled" : host_prompts_.front().c_str());
         ImGui::TextWrapped("Verify this fingerprint with the server administrator before trusting it.");
         ImGui::BeginDisabled(host_prompts_.empty());
-        if (ImGui::Button("Trust and save")) { remote_.trust(true); host_prompts_.pop_front(); ImGui::CloseCurrentPopup(); }
+        if (ImGui::Button("Trust and save")) {
+            trust_handled_ = true;
+            remote_.trust(true); host_prompts_.pop_front(); ImGui::CloseCurrentPopup();
+        }
         ImGui::EndDisabled();
         ImGui::SameLine();
-        if (ImGui::Button("Reject")) { remote_.trust(false); host_prompts_.clear(); ImGui::CloseCurrentPopup(); }
+        if (ImGui::Button("Reject")) {
+            trust_handled_ = true;
+            remote_.trust(false); host_prompts_.clear(); ImGui::CloseCurrentPopup();
+        }
         ImGui::EndPopup();
+    } else if (trust_was_open && !trust_handled_ && !host_prompts_.empty()) {
+        remote_.trust(false);
+        host_prompts_.clear();
+    }
+    if (!host_prompts_.empty() && !ImGui::IsPopupOpen("Trust host key")) {
+        ImGui::OpenPopup("Trust host key");
+        trust_open_ = true;
+        trust_handled_ = false;
     }
     while (!overwrite_prompts_.empty()) {
         const auto found = transfers_.find(overwrite_prompts_.front());
         if (found == transfers_.end() || found->second.finished) overwrite_prompts_.pop_front();
         else break;
     }
-    if (!overwrite_prompts_.empty() && !ImGui::IsPopupOpen("Replace file?")) ImGui::OpenPopup("Replace file?");
     modal_layout(540);
-    if (ImGui::BeginPopupModal("Replace file?", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+    const bool replace_was_open = replace_open_;
+    if (ImGui::BeginPopupModal("Replace file?", &replace_open_, ImGuiWindowFlags_AlwaysAutoResize)) {
         if (overwrite_prompts_.empty()) ImGui::CloseCurrentPopup();
         else {
             auto& transfer = transfers_.at(overwrite_prompts_.front());
             ImGui::TextWrapped("Replace %s?", transfer.job.operation == Operation::Upload ? transfer.job.remote.c_str() : path_text(transfer.job.local).c_str());
             if (ImGui::Button("Replace")) {
+                replace_handled_ = true;
                 transfer.job.overwrite = true;
                 if (remote_.enqueue(transfer.job)) transfer.status = "Queued";
                 else { transfer.status = "Disconnected or queue full"; transfer.finished = true; }
@@ -1129,15 +1153,29 @@ void Session::dialogs() {
             }
             ImGui::SameLine();
             if (ImGui::Button("Skip")) {
+                replace_handled_ = true;
                 transfer.status = "Skipped"; transfer.finished = true;
                 overwrite_prompts_.pop_front(); ImGui::CloseCurrentPopup();
             }
         }
         ImGui::EndPopup();
+    } else if (replace_was_open && !replace_handled_ && !overwrite_prompts_.empty()) {
+        auto& transfer = transfers_.at(overwrite_prompts_.front());
+        transfer.status = "Skipped"; transfer.finished = true;
+        overwrite_prompts_.pop_front();
     }
-    if (action_open_) { ImGui::OpenPopup("File operation"); action_open_ = false; }
+    if (!overwrite_prompts_.empty() && !ImGui::IsPopupOpen("Replace file?")) {
+        ImGui::OpenPopup("Replace file?");
+        replace_open_ = true;
+        replace_handled_ = false;
+    }
+    if (action_open_) {
+        ImGui::OpenPopup("File operation");
+        file_action_open_ = true;
+        action_open_ = false;
+    }
     modal_layout(540);
-    if (ImGui::BeginPopupModal("File operation", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+    if (ImGui::BeginPopupModal("File operation", &file_action_open_, ImGuiWindowFlags_AlwaysAutoResize)) {
         const bool deleting = action_.operation == Operation::Remove;
         ImGui::TextWrapped("%s", action_remote_ ? action_.remote.c_str() : path_text(action_.local).c_str());
         if (deleting) ImGui::TextUnformatted("Permanently delete this item?");
