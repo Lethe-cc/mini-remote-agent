@@ -1,0 +1,10 @@
+{
+  "schema_version": 1,
+  "template_version": "0.4.0",
+  "initialized": true,
+  "language": "cpp",
+  "name": "mini-remote-agent",
+  "description": "C++20 桌面 SSH 终端与 SFTP 客户端（Dear ImGui + libssh2 + libvterm）",
+  "stack": "C++20 / CMake + Ninja presets / CTest / Dear ImGui",
+  "quality_commands": []
+}

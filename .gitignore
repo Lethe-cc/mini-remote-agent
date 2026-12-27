@@ -3,3 +3,5 @@
 imgui.ini
 build/
 .vscode/
+/.ai-adopt-staging/
+__pycache__/
