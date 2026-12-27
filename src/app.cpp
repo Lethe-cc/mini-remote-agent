@@ -14,6 +14,8 @@ namespace mrc {
 namespace {
 constexpr float minimum_ui_scale = 0.75f;
 constexpr float maximum_ui_scale = 2.f;
+constexpr float minimum_font_size = 10.f;
+constexpr float maximum_font_size = 32.f;
 float applied_ui_scale = 1.f;
 
 void apply_global_ui_scale(float target) {
@@ -126,8 +128,17 @@ AppearanceSettings load_appearance_settings(const std::filesystem::path& config_
     AppearanceSettings settings;
     std::ifstream stream(config_dir / "appearance.txt");
     float scale = 1.f;
-    if (stream >> std::quoted(settings.terminal_font_path) >> scale && std::isfinite(scale))
-        settings.ui_scale = std::clamp(scale, minimum_ui_scale, maximum_ui_scale);
+    // The third line (terminal font size) is optional: files written by older
+    // builds keep loading with the default size.
+    if (stream >> std::quoted(settings.terminal_font_path) >> scale) {
+        if (std::isfinite(scale)) settings.ui_scale = std::clamp(scale, minimum_ui_scale, maximum_ui_scale);
+        std::ifstream probe(config_dir / "appearance.txt");
+        std::string first, second;
+        float third = 0.f;
+        if (std::getline(probe, first) && std::getline(probe, second) && (probe >> third) && std::isfinite(third) &&
+            third >= minimum_font_size && third <= maximum_font_size)
+            settings.terminal_font_size = third;
+    }
     return settings;
 }
 
@@ -136,18 +147,19 @@ void save_appearance_settings(const std::filesystem::path& config_dir, const App
     std::ofstream stream(config_dir / "appearance.txt");
     if (!stream) throw std::runtime_error("Cannot save appearance settings");
     stream << std::quoted(settings.terminal_font_path) << '\n'
-           << std::clamp(settings.ui_scale, minimum_ui_scale, maximum_ui_scale) << '\n';
+           << std::clamp(settings.ui_scale, minimum_ui_scale, maximum_ui_scale) << '\n'
+           << std::clamp(settings.terminal_font_size, minimum_font_size, maximum_font_size) << '\n';
     if (!stream) throw std::runtime_error("Cannot save appearance settings");
 }
 
 namespace {
-ImFont* load_terminal_font_impl(const std::vector<std::string>& primary_candidates, bool strict) {
+ImFont* load_terminal_font_impl(const std::vector<std::string>& primary_candidates, bool strict, float size) {
     auto& io = ImGui::GetIO();
     const ImWchar* const ranges = terminal_glyph_ranges(io.Fonts);
     ImFont* font = nullptr;
     for (const auto& candidate : primary_candidates) {
         if (candidate.empty() || !std::filesystem::is_regular_file(utf8_path(candidate))) continue;
-        font = io.Fonts->AddFontFromFileTTF(candidate.c_str(), 17.f, nullptr, ranges);
+        font = io.Fonts->AddFontFromFileTTF(candidate.c_str(), size, nullptr, ranges);
         if (font) break;
     }
     if (strict && !font) return nullptr;
@@ -171,13 +183,13 @@ ImFont* load_terminal_font_impl(const std::vector<std::string>& primary_candidat
     };
     for (const char* candidate : cjk) {
         if (!candidate || !std::filesystem::exists(candidate)) continue;
-        if (io.Fonts->AddFontFromFileTTF(candidate, 17.f, &merge, ranges)) break;
+        if (io.Fonts->AddFontFromFileTTF(candidate, size, &merge, ranges)) break;
     }
     // starship and powerlevel10k draw their icons from the private use area, which
     // no system monospace face provides: an installed Nerd Font or Powerline font
     // supplies them.
     if (const auto icon = icon_font_candidate(); !icon.empty() && std::filesystem::exists(icon))
-        io.Fonts->AddFontFromFileTTF(path_text(icon).c_str(), 17.f, &merge, ranges);
+        io.Fonts->AddFontFromFileTTF(path_text(icon).c_str(), size, &merge, ranges);
     // Symbol faces cover the remaining blocks, for example ⬆ and ⚡.
     const char* const symbols[] = {
         "/System/Library/Fonts/Apple Symbols.ttf",
@@ -186,20 +198,19 @@ ImFont* load_terminal_font_impl(const std::vector<std::string>& primary_candidat
     };
     for (const char* candidate : symbols)
         if (std::filesystem::exists(candidate))
-            io.Fonts->AddFontFromFileTTF(candidate, 17.f, &merge, ranges);
+            io.Fonts->AddFontFromFileTTF(candidate, size, &merge, ranges);
     return font;
 }
 }
 
 ImFont* load_terminal_font() {
+    const auto appearance = load_appearance_settings(config_directory());
+    const float terminal_font_size = appearance.terminal_font_size;
     std::vector<std::string> candidates;
     if (const char* override = std::getenv("MRC_FONT"); override && *override)
         candidates.emplace_back(override);
-    else {
-        const auto settings = load_appearance_settings(config_directory());
-        if (!settings.terminal_font_path.empty())
-            candidates.push_back(settings.terminal_font_path);
-    }
+    else if (!appearance.terminal_font_path.empty())
+        candidates.push_back(appearance.terminal_font_path);
     candidates.insert(candidates.end(), {
         "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
         "/usr/share/fonts/truetype/liberation2/LiberationMono-Regular.ttf",
@@ -207,10 +218,10 @@ ImFont* load_terminal_font() {
         "/System/Library/Fonts/Supplemental/Menlo.ttc",
         "C:/Windows/Fonts/consola.ttf"
     });
-    return load_terminal_font_impl(candidates, false);
+    return load_terminal_font_impl(candidates, false, terminal_font_size);
 }
 
-ImFont* load_terminal_font(const std::string& font_path) {
+ImFont* load_terminal_font(const std::string& font_path, float size) {
     if (font_path.empty()) {
         std::vector<std::string> candidates;
         if (const char* override = std::getenv("MRC_FONT"); override && *override)
@@ -222,9 +233,9 @@ ImFont* load_terminal_font(const std::string& font_path) {
             "/System/Library/Fonts/Supplemental/Menlo.ttc",
             "C:/Windows/Fonts/consola.ttf"
         });
-        return load_terminal_font_impl(candidates, false);
+        return load_terminal_font_impl(candidates, false, size);
     }
-    return load_terminal_font_impl({font_path}, true);
+    return load_terminal_font_impl({font_path}, true, size);
 }
 
 const ImWchar* terminal_glyph_ranges(ImFontAtlas* atlas) {
@@ -310,6 +321,8 @@ Session::Session(ImFont* terminal_font, std::optional<LocalShell> local_shell, s
     if (const char* override = std::getenv("MRC_FONT"); override && *override)
         terminal_font_path_ = override;
     set(font_path_input_, terminal_font_path_);
+    terminal_font_size_ = appearance.terminal_font_size;
+    font_size_percent_input_ = static_cast<int>(std::lround(terminal_font_size_));
     ui_scale_ = appearance.ui_scale;
     ui_scale_percent_ = static_cast<int>(std::lround(ui_scale_ * 100.f));
     apply_ui_scale();
@@ -632,6 +645,9 @@ bool Session::apply_terminal_font(const std::string& path) {
             return false;
         }
         pending_font_path_ = path;
+        // Rebuild at whatever size the dialog currently shows.
+        pending_font_size_ = std::clamp(static_cast<float>(font_size_percent_input_),
+                                        minimum_font_size, maximum_font_size);
         error_.clear();
         return true;
     } catch (const std::exception& exception) {
@@ -643,15 +659,19 @@ void Session::apply_pending_font() {
     if (!pending_font_path_) return;
     const auto path = std::move(*pending_font_path_);
     pending_font_path_.reset();
+    const float size = pending_font_size_.value_or(terminal_font_size_);
+    pending_font_size_.reset();
     try {
-        ImFont* font = load_terminal_font(path);
+        ImFont* font = load_terminal_font(path, size);
         if (!font) {
             error_ = "Could not load terminal font file";
             return;
         }
-        save_appearance_settings(config_dir_, {path, ui_scale_});
+        save_appearance_settings(config_dir_, {path, ui_scale_, size});
         terminal_font_ = font;
         terminal_font_path_ = path;
+        terminal_font_size_ = size;
+        font_size_percent_input_ = static_cast<int>(std::lround(size));
         set(font_path_input_, path);
         error_.clear();
     } catch (const std::exception& exception) {
@@ -702,6 +722,19 @@ void Session::appearance_dialog() {
     ImGui::InputText("Font file", font_path_input_.data(), font_path_input_.size());
     ImGui::TextDisabled("Use a monospace font to keep terminal columns aligned.");
     if (ImGui::Button("Apply font file")) apply_terminal_font(font_path_input_.data());
+
+    // Terminal font size rebuilds the atlas for the current face; the grid
+    // then re-derives its rows/columns from the new cell size automatically.
+    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 10.f);
+    ImGui::InputInt("Font size (pt)", &font_size_percent_input_);
+    font_size_percent_input_ = std::clamp(font_size_percent_input_,
+                                          static_cast<int>(minimum_font_size),
+                                          static_cast<int>(maximum_font_size));
+    ImGui::SameLine();
+    if (ImGui::Button("Apply size")) {
+        const float size = static_cast<float>(font_size_percent_input_);
+        if (size != terminal_font_size_) apply_terminal_font(terminal_font_path_);
+    }
     if (!error_.empty()) ImGui::TextWrapped("%s", error_.c_str());
     if (const char* override = std::getenv("MRC_FONT"); override && *override)
         ImGui::TextWrapped("MRC_FONT overrides the saved font when the app starts.");
@@ -711,7 +744,7 @@ void Session::appearance_dialog() {
     if (ImGui::Button("Apply scale")) {
         try {
             const float scale = std::clamp(ui_scale_percent_ / 100.f, minimum_ui_scale, maximum_ui_scale);
-            save_appearance_settings(config_dir_, {terminal_font_path_, scale});
+            save_appearance_settings(config_dir_, {terminal_font_path_, scale, terminal_font_size_});
             ui_scale_ = scale;
             apply_ui_scale();
             error_.clear();
@@ -723,7 +756,7 @@ void Session::appearance_dialog() {
     if (ImGui::Button("Reset scale")) {
         ui_scale_percent_ = 100;
         try {
-            save_appearance_settings(config_dir_, {terminal_font_path_, 1.f});
+            save_appearance_settings(config_dir_, {terminal_font_path_, 1.f, terminal_font_size_});
             ui_scale_ = 1.f;
             apply_ui_scale();
             error_.clear();
@@ -1310,6 +1343,8 @@ void App::synchronize_appearance() {
         session.font_path_input_ = active.font_path_input_;
         session.ui_scale_ = active.ui_scale_;
         session.ui_scale_percent_ = active.ui_scale_percent_;
+        session.terminal_font_size_ = active.terminal_font_size_;
+        session.font_size_percent_input_ = active.font_size_percent_input_;
     }
 }
 

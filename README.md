@@ -81,8 +81,9 @@ ctest --preset system
 
 On Windows, the client runs without opening a separate console window and
 follows per-monitor display scaling. Open **Appearance** to choose a terminal
-font, enter a custom font file, or adjust the UI scale from 75% to 200%. These
-choices are saved in the application configuration. To override the saved
+font, enter a custom font file, set the terminal font size (10-32 pt), or adjust
+the UI scale from 75% to 200%. These choices are saved in the application
+configuration. To override the saved
 terminal font at launch, set `MRC_FONT` in PowerShell:
 
 ```powershell

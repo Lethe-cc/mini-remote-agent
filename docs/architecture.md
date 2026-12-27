@@ -322,7 +322,7 @@ FetchContent 构建固定版本 tarball**（SHA-256 校验）。`MRC_BUNDLED_*=O
 | --- | --- | --- |
 | `connection.txt` | 活动 profile：host/port/user/auth mode/key path（**不含密码**） | `Session::save_profile` |
 | `saved_connections.txt` | 已保存服务器列表 | `Session::save_saved_connections` |
-| `appearance.txt` | 终端字体路径 + UI scale | `save_appearance_settings` |
+| `appearance.txt` | 终端字体路径 + UI scale + 字号(pt) | `save_appearance_settings` |
 | `known_hosts` | OpenSSH 格式已信任主机密钥 | `Remote` worker（原子替换） |
 
 断开连接会清空 profile 的 host/user 并清屏，但保留已保存服务器条目；密码/口令用后从内存

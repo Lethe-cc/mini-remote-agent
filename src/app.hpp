@@ -24,11 +24,12 @@ namespace mrc {
 // and an installed icon font is merged when one is found. Both are declared here so
 // the ranges and the resulting coverage can be checked by tests.
 ImFont* load_terminal_font();
-ImFont* load_terminal_font(const std::string& font_path);
+ImFont* load_terminal_font(const std::string& font_path, float size = 17.f);
 const ImWchar* terminal_glyph_ranges(ImFontAtlas* atlas);
 struct AppearanceSettings {
     std::string terminal_font_path;
     float ui_scale{1.f};
+    float terminal_font_size{17.f};
 };
 AppearanceSettings load_appearance_settings(const std::filesystem::path& config_dir);
 void save_appearance_settings(const std::filesystem::path& config_dir, const AppearanceSettings& settings);
@@ -124,6 +125,9 @@ private:
     std::filesystem::path config_dir_;
     std::string terminal_font_path_;
     std::optional<std::string> pending_font_path_;
+    float terminal_font_size_{17.f};
+    int font_size_percent_input_{17};
+    std::optional<float> pending_font_size_;
     std::array<char, 4096> font_path_input_{};
     std::array<char, 128> font_filter_{};
     TerminalFontOptions font_options_;

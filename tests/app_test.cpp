@@ -92,12 +92,21 @@ void test_appearance_settings_round_trip() {
             ("mrc-appearance-" + std::to_string(std::random_device{}()));
         ~Fixture() { std::error_code ignored; std::filesystem::remove_all(dir, ignored); }
     } fixture;
-    const mrc::AppearanceSettings expected{"C:/Fonts/Cascadia Code.ttf", 1.35f};
+    const mrc::AppearanceSettings expected{"C:/Fonts/Cascadia Code.ttf", 1.35f, 21.f};
     mrc::save_appearance_settings(fixture.dir, expected);
     auto loaded = mrc::load_appearance_settings(fixture.dir);
     if (loaded.terminal_font_path != expected.terminal_font_path ||
-        std::abs(loaded.ui_scale - expected.ui_scale) > 0.001f)
+        std::abs(loaded.ui_scale - expected.ui_scale) > 0.001f ||
+        std::abs(loaded.terminal_font_size - expected.terminal_font_size) > 0.001f)
         throw std::runtime_error("Appearance settings did not round-trip");
+    {   // Files written before the font size existed must load with the default.
+        std::ofstream legacy(fixture.dir / "appearance.txt");
+        legacy << std::quoted(std::string("legacy.ttf")) << '\n' << 1.2f << '\n';
+    }
+    loaded = mrc::load_appearance_settings(fixture.dir);
+    if (loaded.terminal_font_path != "legacy.ttf" || std::abs(loaded.ui_scale - 1.2f) > 0.001f ||
+        std::abs(loaded.terminal_font_size - 17.f) > 0.001f)
+        throw std::runtime_error("Legacy appearance file lost settings or defaulted size wrongly");
     {
         std::ofstream file(fixture.dir / "appearance.txt");
         file << std::quoted(std::string("font.ttf")) << '\n' << 9.f << '\n';

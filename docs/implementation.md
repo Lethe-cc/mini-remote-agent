@@ -320,6 +320,11 @@ end note
    字体，补 starship/powerlevel10k 的私用区图标。
 4. **符号字体**：Apple Symbols / DejaVu Sans / Segoe UI Emoji 覆盖剩余符号块。
 
+Appearance 对话框提供 **Font size (pt)**（10~32，默认 17）：`load_terminal_font*`
+全部接受 size 参数，主/CJK/图标/符号各 face 以同一字号合并；应用后重建图集，终端网格按
+新 cell 尺寸自动重算行列（`terminal_view()` 由 `CalcTextSize("M")` 推导）。字号与字体、
+UI scale 一并存进 `appearance.txt` 第三行；旧格式两行文件按默认 17pt 加载。
+
 `terminal_glyph_ranges` = `GetGlyphRangesChineseFull` + 显式补充箭头/技术/制表符/块元素/
 几何/符号/dingbat/私用区块。glyph ranges 在 1.92 只是预加载提示（真正按需烘焙）。所有
 候选先做存在性检查——**ImGui 对缺失字体文件会 assert**。每个文件用 `MRC_FONT`/`MRC_CJK_FONT`
