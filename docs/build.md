@@ -146,11 +146,12 @@ Windows：Visual Studio/MinGW + C++20；ConPTY 需要 Windows 10 1809+。Windows
 [.github/workflows/build.yml](../.github/workflows/build.yml)（`permissions: contents: read`，
 checkout 固定到 commit SHA 且 `persist-credentials: false`）：
 
-- 矩阵 `os: [macos-15, ubuntu-24.04]` × `preset: [system, bundled]`，
-  `fail-fast: false`。macOS 作业先用 `xcode-select` 切到镜像上最新的 Xcode（≥26）：
-  项目使用 `std::jthread`/`std::stop_token`，macos-15 镜像默认的 Xcode 16.x libc++
-  仍把它们门控在 `_LIBCPP_HAS_NO_EXPERIMENTAL_STOP_TOKEN` 实验宏后面，会直接编译失败；
-  macos-14 镜像装不了 Xcode 26（要求 macOS 15.6+），因此不在矩阵中。
+- 矩阵当前为 `os: [ubuntu-24.04]` × `preset: [system, bundled]`，`fail-fast: false`。
+  macOS 作业已暂时移出矩阵（runner 排队慢，且镜像需要显式切换 Xcode）：workflow 保留了
+  `Select Xcode` 步骤——项目使用 `std::jthread`/`std::stop_token`，macos-15 镜像默认的
+  Xcode 16.x libc++ 仍把它们门控在 `_LIBCPP_HAS_NO_EXPERIMENTAL_STOP_TOKEN` 实验宏后面，
+  必须切到 Xcode ≥26（LLVM 20 起特性毕业）才能编译；macos-14 镜像装不了 Xcode 26
+  （要求 macOS 15.6+）。恢复 macOS 覆盖时把 `macos-15` 加回 `os` 列表即可。
 - Linux 前置：`cmake ninja-build perl pkg-config libssl-dev xorg-dev libgl1-mesa-dev xvfb libwayland-dev libxkbcommon-dev fonts-noto-cjk`
   （Wayland 两包供 bundled preset 的 GLFW Wayland 后端与 `wayland-scanner`；
   `fonts-noto-cjk` 供 `app_test` 的汉字覆盖断言，runner 默认不带 CJK 字体）；

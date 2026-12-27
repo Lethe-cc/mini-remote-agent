@@ -11,7 +11,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, ubuntu-24.04]
+        # macOS runners are paused: they queue slowly and their images need an
+        # explicit Xcode >= 26 switch (see the Select Xcode step). Re-add
+        # macos-15 here when macOS coverage is wanted again.
+        os: [ubuntu-24.04]
         preset: [system, bundled]
     runs-on: ${{ matrix.os }}
     steps:
