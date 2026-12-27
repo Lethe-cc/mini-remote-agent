@@ -715,53 +715,34 @@ void Session::appearance_dialog() {
         if (!font_options_.warning.empty()) ImGui::TextWrapped("%s", font_options_.warning.c_str());
         ImGui::EndCombo();
     }
-    if (selected_font) {
-        set(font_path_input_, *selected_font);
-        apply_terminal_font(*selected_font);
-    }
+    // Every control only stages its value; the single Apply button below
+    // validates and activates the whole set at once.
+    if (selected_font) set(font_path_input_, *selected_font);
     ImGui::InputText("Font file", font_path_input_.data(), font_path_input_.size());
     ImGui::TextDisabled("Use a monospace font to keep terminal columns aligned.");
-    if (ImGui::Button("Apply font file")) apply_terminal_font(font_path_input_.data());
 
-    // Terminal font size rebuilds the atlas for the current face; the grid
-    // then re-derives its rows/columns from the new cell size automatically.
+    // The font size rebuilds the atlas for the current face; the grid then
+    // re-derives its rows/columns from the new cell size automatically.
     ImGui::SetNextItemWidth(ImGui::GetFontSize() * 10.f);
     ImGui::InputInt("Font size (pt)", &font_size_percent_input_);
     font_size_percent_input_ = std::clamp(font_size_percent_input_,
                                           static_cast<int>(minimum_font_size),
                                           static_cast<int>(maximum_font_size));
-    ImGui::SameLine();
-    if (ImGui::Button("Apply size")) {
-        const float size = static_cast<float>(font_size_percent_input_);
-        if (size != terminal_font_size_) apply_terminal_font(terminal_font_path_);
-    }
     if (!error_.empty()) ImGui::TextWrapped("%s", error_.c_str());
     if (const char* override = std::getenv("MRC_FONT"); override && *override)
         ImGui::TextWrapped("MRC_FONT overrides the saved font when the app starts.");
 
     ImGui::Separator();
     ImGui::SliderInt("UI scale (%)", &ui_scale_percent_, 75, 200);
-    if (ImGui::Button("Apply scale")) {
-        try {
-            const float scale = std::clamp(ui_scale_percent_ / 100.f, minimum_ui_scale, maximum_ui_scale);
-            save_appearance_settings(config_dir_, {terminal_font_path_, scale, terminal_font_size_});
-            ui_scale_ = scale;
-            apply_ui_scale();
-            error_.clear();
-        } catch (const std::exception& exception) {
-            error_ = exception.what();
-        }
-    }
     ImGui::SameLine();
-    if (ImGui::Button("Reset scale")) {
-        ui_scale_percent_ = 100;
-        try {
-            save_appearance_settings(config_dir_, {terminal_font_path_, 1.f, terminal_font_size_});
-            ui_scale_ = 1.f;
+    if (ImGui::Button("Reset scale")) ui_scale_percent_ = 100;
+
+    if (ImGui::Button("Apply")) {
+        // Stage the font work; apply_pending_font() rebuilds the atlas after
+        // this frame's Render and persists path+scale+size together.
+        if (apply_terminal_font(font_path_input_.data())) {
+            ui_scale_ = std::clamp(ui_scale_percent_ / 100.f, minimum_ui_scale, maximum_ui_scale);
             apply_ui_scale();
-            error_.clear();
-        } catch (const std::exception& exception) {
-            error_ = exception.what();
         }
     }
     ImGui::EndPopup();
