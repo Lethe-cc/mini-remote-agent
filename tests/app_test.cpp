@@ -172,8 +172,7 @@ void test_windows_font_catalog() {
     if (!works) throw std::runtime_error("Catalogued Unicode-path font did not load");
     std::cout << "Windows font catalog found " << system.fonts.size() << " supported system fonts and user fonts\n";
 }
-#endif
-
+#else
 void test_posix_font_catalog() {
     struct Fixture {
         std::filesystem::path dir = std::filesystem::temp_directory_path() /
@@ -230,6 +229,7 @@ void test_posix_font_catalog() {
     std::cout << "POSIX font catalog found " << system.fonts.size()
               << " system fonts and the user fixtures\n";
 }
+#endif
 
 void test_app_applies_saved_ui_scale(ImFont* font) {
     const auto config_dir = mrc::config_directory();

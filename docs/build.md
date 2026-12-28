@@ -121,6 +121,89 @@ Windows：Visual Studio/MinGW + C++20；ConPTY 需要 Windows 10 1809+。Windows
 在 `src/app.rc`（`assets/app.ico` 与 `assets/window-icon.rgba` 通过 `OBJECT_DEPENDS`
 建立依赖，`WIN32_EXECUTABLE TRUE` 使程序不另开控制台窗口）。
 
+MinGW 用户可在 PowerShell 中使用 [build-windows.ps1](../scripts/build-windows.ps1)：
+
+```powershell
+.\scripts\build-windows.ps1 -Test
+.\build\windows-mingw\mini-remote-client.exe
+```
+
+脚本使用 `bundled` preset，配置并构建到 `build\windows-mingw`；`-Test` 额外运行 CTest。
+需预先准备 CMake 3.22+、Ninja、MinGW-w64 C/C++ 编译器、Perl 和兼容的 OpenSSL
+开发库。脚本优先使用 PATH 中的 MinGW，否则尝试 CodeBlocks 的默认安装位置；也可用
+`-MingwBin` 指定。OpenSSL 默认使用 `OPENSSL_ROOT_DIR` 环境变量或
+`build\mingw-openssl\ucrt64`，其他位置可用 `-OpenSslRoot` 指定。Perl 可从 PATH
+或当前用户安装的 Git for Windows 发现。可用 `-CaFile` 指定可信 CA 证书包、
+`-BuildDir` 指定其他构建目录；相对路径基于项目根目录。脚本不安装依赖，但首次配置可能
+按 §2 的策略下载并构建固定版本依赖。更换工具链时应使用新的构建目录，避免复用旧缓存。
+
+脚本默认目录与 preset 自带的目录不同：脚本使用 `build\windows-mingw`，而直接运行
+`cmake --preset bundled` 使用 `build\bundled`。单独测试或启动脚本构建的程序时使用：
+
+```powershell
+ctest --test-dir build\windows-mingw --output-on-failure
+.\build\windows-mingw\mini-remote-client.exe
+```
+
+#### 准备 MinGW OpenSSL 开发库
+
+需要与 MinGW 的架构和运行时匹配的头文件、库和运行时 DLL，而不仅是 `openssl.exe`。
+例如，x86-64 UCRT MinGW 可使用 [MSYS2 的 UCRT64 OpenSSL 包](https://packages.msys2.org/packages/mingw-w64-ucrt-x86_64-openssl)，
+无需安装 MSYS2。本机验证使用 4.1.1-3 包；以下在项目根目录下载、校验并解压该版本，
+要求 `tar.exe` 支持 zstd。若已有兼容 OpenSSL，跳过下载并直接用 `-OpenSslRoot` 指向
+其包含 `include` 和 `lib` 的根目录。
+
+```powershell
+$pkg = "$PWD\build\openssl-ucrt64.pkg.tar.zst"
+$dest = "$PWD\build\mingw-openssl"
+if ((Test-Path $dest) -or (Test-Path $pkg)) {
+    throw 'OpenSSL directory or archive already exists; reuse it or choose new paths.'
+}
+New-Item -ItemType Directory -Force $dest | Out-Null
+curl.exe -fL "https://mirror.msys2.org/mingw/ucrt64/mingw-w64-ucrt-x86_64-openssl-4.1.1-3-any.pkg.tar.zst" -o $pkg
+if ($LASTEXITCODE -ne 0) { throw 'OpenSSL download failed.' }
+if ((Get-FileHash $pkg -Algorithm SHA256).Hash -ne '1359ca71bb15cabd8104a0421eaf88af72e3fbaec56c8789fcb28678908e9a12') {
+    throw 'OpenSSL archive hash mismatch.'
+}
+tar.exe -xf $pkg -C $dest
+if ($LASTEXITCODE -ne 0) { throw 'OpenSSL extraction failed.' }
+.\scripts\build-windows.ps1 -OpenSslRoot "$dest\ucrt64" -Test
+```
+
+包版本更新时，应从包页面核对下载地址及 SHA-256，不能只替换版本号。上例中的
+`build\mingw-openssl\ucrt64` 恰好也是脚本默认位置。
+
+#### Windows 验证范围
+
+2026-12-28 本机已用 MinGW-w64 GCC 14.2、CMake 3.31.5、Ninja 1.12.1 和 OpenSSL 4.1.1
+执行脚本的 `bundled` 配置、构建与 `-Test`：`terminal`、`app`、`local_terminal`
+三项通过。SSH/SFTP 集成测试和 GUI 冒烟未执行；Windows 目前不在 CI 矩阵中。
+GUI 冒烟需在有桌面会话时手动运行：
+
+```powershell
+.\build\windows-mingw\mini-remote-client.exe --smoke-test
+```
+
+#### TLS 证书排查
+
+若 MinGW 自带的 CMake 下载依赖时报告 `certificate signer not trusted`，可指定可信
+CA 证书包，不要关闭 TLS 校验。例如在 PowerShell 中使用 Git for Windows 自带的证书包
+（按实际安装位置修改并确认文件存在）。以下是**直接使用 preset** 的命令，操作的是
+`build\bundled`，不是脚本的 `build\windows-mingw`：
+
+```powershell
+$caFile = Join-Path $env:LOCALAPPDATA 'Programs\Git\usr\ssl\certs\ca-bundle.crt'
+Test-Path $caFile
+$ca = $caFile.Replace('\', '\\')
+cmake --preset bundled "-DCMAKE_TLS_CAINFO:STRING=$ca" "-DCMAKE_TLS_VERIFY=ON"
+cmake --build --preset bundled
+ctest --preset bundled
+```
+
+配置仍需先准备 CMake、Ninja、Perl、C++20 编译器和与工具链兼容的 OpenSSL 开发库；
+若 OpenSSL 不在默认搜索路径，通过 `OPENSSL_ROOT_DIR` 指定。上述 CA 路径中的反斜杠
+加倍是为了让 CMake 生成的下载脚本正确解析路径。
+
 ## 5. 离线 / 气隙构建
 
 1. 在别处下载 tarball 放入 `build-deps/<name>-<version>.tar.gz`（摘要必须匹配，见 §2.1），

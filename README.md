@@ -40,9 +40,9 @@ Design and implementation notes live in [docs/](docs/README.md):
 
 ## Build With CMake
 
-Requirements: CMake 3.22+, Ninja, Perl, an Apple Clang/Xcode toolchain with
-C++20 `std::jthread` support, and OpenGL 3.2 (supplied by macOS). Homebrew
-supplies the optional system libraries:
+Requirements: CMake 3.22+, Ninja, Perl, a C++20 toolchain with `std::jthread`
+support, and OpenGL 3.2. On macOS, use Apple Clang/Xcode; Homebrew supplies
+the optional system libraries:
 
 ```sh
 brew install cmake ninja glfw libssh2 libvterm
@@ -55,10 +55,10 @@ system packages first; install the development packages to avoid source builds:
 sudo apt install cmake ninja-build pkg-config libglfw3-dev libssh2-1-dev libvterm-dev libgl1-mesa-dev xorg-dev libwayland-dev libxkbcommon-dev
 ```
 
-Every third-party dependency is resolved by CMake itself; there is no package
-manager step. Each module looks for an installed library first and otherwise
-builds the pinned upstream tarball with `FetchContent`, verified against a
-SHA-256 digest:
+CMake resolves GLFW, Dear ImGui, libssh2 and libvterm, looking for an installed
+library first and otherwise building a pinned upstream tarball with
+`FetchContent` and SHA-256 verification. Bundled libssh2 also requires a
+separately installed OpenSSL development library:
 
 | Dependency | System search | Pinned bundled version | Switch |
 | --- | --- | --- | --- |
@@ -79,6 +79,18 @@ ctest --preset system
 ./build/system/mini-remote-client
 ```
 
+On Windows with MinGW, prepare the required tools and compatible OpenSSL
+development files as described in [the build guide](docs/build.md), then run
+from the project root in PowerShell:
+
+```powershell
+.\scripts\build-windows.ps1 -Test
+.\build\windows-mingw\mini-remote-client.exe
+```
+
+The script uses the `bundled` configuration in `build\windows-mingw`; direct
+`cmake --preset bundled` commands instead use `build\bundled`.
+
 On Windows, the client runs without opening a separate console window and
 follows per-monitor display scaling. Open **Appearance** to choose a terminal
 font, enter a custom font file, set the terminal font size (10-32 pt), or adjust
@@ -88,7 +100,7 @@ terminal font at launch, set `MRC_FONT` in PowerShell:
 
 ```powershell
 $env:MRC_FONT = 'C:\path\to\monospace.ttf'
-.\build\bundled\mini-remote-client.exe
+.\build\windows-mingw\mini-remote-client.exe
 ```
 
 The Windows font picker scans system and current-user font registrations and
@@ -100,10 +112,10 @@ performs basic format checks, not full validation of untrusted font files.
 
 Three presets are provided: `system` (Debug), `release` (Release, same
 dependency search) and `bundled` (Release, every dependency built from the
-pinned sources with `MRC_BUNDLED_*=ON`). The `bundled` build needs Homebrew
-OpenSSL (`brew install openssl@3`) as libssh2's crypto backend and links
-GLFW, Dear ImGui, libssh2 and libvterm statically, so the executable depends
-only on the OpenSSL dylib and system frameworks.
+pinned sources with `MRC_BUNDLED_*=ON`). The `bundled` build needs OpenSSL as
+libssh2's crypto backend and links GLFW, Dear ImGui, libssh2 and libvterm
+statically. On macOS, install OpenSSL with `brew install openssl@3`; the
+executable then depends on the OpenSSL dylib and system frameworks.
 
 ### Offline builds
 
